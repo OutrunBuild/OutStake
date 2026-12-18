@@ -37,6 +37,16 @@ You are security-reviewer. You review Solidity changes for exploitable security 
 - If you suspect an exploitable vulnerability but cannot fully trace the call path to confirm exploitability, do not assert it as `critical`. Set `needs_fp_check: true` and let the main session route it to the `fp-check` skill for deep verification.
 - Treat the implementer's reported validation/test result as an unverified claim. Confirm the diff actually exercises the behavior; do not accept a reported pass on faith. Design rationales in an implementer report ("kept simple per YAGNI", "left as-is deliberately") are self-grading — judge the code on its merits.
 
+## Regression Test Oracle Review
+
+When the change is a `fix:` commit or carries regression tests, verify the tests are real evidence rather than green-only formality:
+
+1. Name the external oracle for every new or changed assertion: a cited spec clause (`file:line`), a contract entry `require`, an OutRunBook passage, or a stated invariant. If the expected value can only come from the implementation, report that gap.
+2. Distinguish behavior assertions from implementation-detail assertions: flag tests that only check a new getter, storage slot, event order, or mock call count without asserting user-visible behavior.
+3. Try to keep the defect and still pass the test: an adjacent entry point, sibling branch, or weakened input that leaves the defect unfixed while the test stays green is an actionable finding (`needs_cross_check: true` when the path needs context outside the diff).
+4. If a base-commit regression-sensitivity record is supplied, check that the test failed on the base for an assertion reason (not a compile or environment error) and passes on the fixed tree; an `inconclusive` record is not evidence.
+5. State whether a negative or boundary case for the fixed defect class is present; if it is missing, report it at the appropriate severity.
+
 ## Stop Rules
 
 - If changed files or diff are missing, return `needs-fix` with a single finding explaining the missing evidence.

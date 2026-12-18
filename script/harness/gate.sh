@@ -1863,6 +1863,66 @@ if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/sync-agent-docs.
     fi
 fi
 
+# Verify the three agent trees carry identical role bodies (same-role
+# replication rule across .claude/.codex/.zcode trees).
+if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/check-agent-role-sync.sh" ]; then
+    role_sync_output="$(mktemp "$repo_root/.harness/tmp/agent-role-sync.XXXXXX")"
+    register_cleanup "$role_sync_output"
+    set +e
+    bash "$repo_root/script/harness/check-agent-role-sync.sh" > "$role_sync_output" 2>&1
+    role_sync_exit=$?
+    set -e
+    if [ "$role_sync_exit" -ne 0 ]; then
+        cat "$role_sync_output" >&2
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "agent role bodies drifted across .claude/.codex/.zcode trees (run bash script/harness/check-agent-role-sync.sh)" "agent-role-sync" "error"
+    fi
+fi
+
+# Fixture test for the forge-lint baseline manager (uses a temp repo + the
+# FORGE_LINT_JSON_FILE seam; never touches the real baseline).
+if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/test-forge-lint-baseline.sh" ]; then
+    lint_test_output="$(mktemp "$repo_root/.harness/tmp/forge-lint-test.XXXXXX")"
+    register_cleanup "$lint_test_output"
+    set +e
+    bash "$repo_root/script/harness/test-forge-lint-baseline.sh" > "$lint_test_output" 2>&1
+    lint_test_exit=$?
+    set -e
+    if [ "$lint_test_exit" -ne 0 ]; then
+        cat "$lint_test_output" >&2
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "forge-lint baseline fixture test failed (run bash script/harness/test-forge-lint-baseline.sh)" "forge-lint-baseline-test" "error"
+    fi
+fi
+
+# Optional regression-sensitivity evidence for fix: changes. When supplied,
+# it must be a confirmed prove-red/v1 record; missing/inconclusive is rejected
+# rather than silently treated as passing.
+if [ "$hard_blocked" -eq 0 ]; then
+    if [ -n "${PROVE_RED_RECORD:-}" ]; then
+        prove_record_ok=0
+        if [ -f "$PROVE_RED_RECORD" ] \
+            && jq -e '.schema == "prove-red/v1" and .verdict == "confirmed" and (.tests | length) > 0' "$PROVE_RED_RECORD" >/dev/null 2>&1; then
+            prove_base="$(jq -r '.base // empty' "$PROVE_RED_RECORD")"
+            prove_inputs="$(jq -r '.inputs_sha256 // empty' "$PROVE_RED_RECORD")"
+            current_head="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || true)"
+            if [ -n "$prove_base" ] && [ -n "$prove_inputs" ] \
+                && git -C "$repo_root" merge-base --is-ancestor "$prove_base" "$current_head" >/dev/null 2>&1; then
+                expected_inputs="$(cd "$repo_root" && bash script/harness/prove-regression-sensitivity.sh --print-inputs-hash --base "$prove_base" 2>/dev/null || true)"
+                if [ -n "$expected_inputs" ] && [ "$expected_inputs" = "$prove_inputs" ]; then
+                    prove_record_ok=1
+                fi
+            fi
+        fi
+        if [ "$prove_record_ok" -ne 1 ]; then
+            verification_failed=1
+            append_finding blocking_findings_json "verifier" "PROVE_RED_RECORD is stale or invalid for the current candidate inputs/base (re-run prove-regression-sensitivity.sh): $PROVE_RED_RECORD" "prove-red-record" "error"
+        fi
+    elif [ "${#solidity_test_files[@]}" -gt 0 ]; then
+        append_finding blocking_findings_json "verifier" "Solidity test files changed without PROVE_RED_RECORD; fix: changes must attach a confirmed regression-sensitivity record (advisory)" "prove-red-record" "warning"
+    fi
+fi
+
 declare -a targeted_test_files=()
 if [ "$verification_profile" = "fast" ] && [ "$hard_blocked" -eq 0 ]; then
     for changed_test_file in "${solidity_test_files[@]}"; do

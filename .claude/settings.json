@@ -20,7 +20,10 @@
       "Bash(git stash clear*)",
       "Bash(git stash save*)",
       "Bash(git stash branch*)",
-      "Bash(git stash store*)"
+      "Bash(git stash store*)",
+      "Bash(git push *)",
+      "Read(.env)",
+      "Read(.env.*)"
     ]
   },
   "hooks": {

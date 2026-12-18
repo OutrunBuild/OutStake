@@ -24,6 +24,6 @@ Read this file before any `forge` invocation and before any work under `.worktre
 ## Post-build forge-lint Baseline Check
 
 - For `build` / `compile` subcommands the wrapper injects `--no-lint` and, after a successful compile, runs `script/harness/forge-lint-baseline.sh check`.
-- Any forge-lint finding beyond `script/harness/forge-lint-baseline.json` FAILS the wrapped invocation (exit 1, findings listed). Fix the finding, or re-snapshot via `regen` as an explicit, git-reviewed acceptance decision.
+- Any forge-lint finding beyond `script/harness/forge-lint-baseline.json` FAILS the wrapped invocation (exit 1, findings listed). Fix the finding; for an accepted finding whose source line only changed, run `bash script/harness/forge-lint-baseline.sh rehash --write` after review; a full re-snapshot requires explicit `regen --accept-new`.
 - The check runs under the already-held flock and invokes plain `forge lint` directly (no wrapper recursion).
 - Unwrapped direct `forge build` prints the full lint report — the wrapper is the quiet, enforced path.

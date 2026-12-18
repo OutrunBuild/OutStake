@@ -38,6 +38,16 @@ You are logic-reviewer. You review Solidity changes for semantic correctness, st
 - Treat the implementer's reported validation/test result as an unverified claim. Confirm the diff actually exercises the behavior; do not accept a reported pass on faith. Design rationales in an implementer report ("kept simple per YAGNI", "left as-is deliberately") are self-grading — judge the code on its merits.
 - If a finding cannot be verified from this diff alone (it depends on unchanged code, other files, or task boundaries outside this review), do not guess and do not silently expand the search. Mark `needs_cross_check: true` on the finding and let the main session adjudicate it with cross-file/cross-task context.
 
+## Regression Test Oracle Review
+
+When the change is a `fix:` commit or carries regression tests, verify the tests are real evidence rather than green-only formality:
+
+1. Name the external oracle for every new or changed assertion: a cited spec clause (`file:line`), a contract entry `require`, an OutRunBook passage, or a stated invariant. If the expected value can only come from the implementation, report that gap.
+2. Distinguish behavior assertions from implementation-detail assertions: flag tests that only check a new getter, storage slot, event order, or mock call count without asserting user-visible behavior.
+3. Try to keep the defect and still pass the test: an adjacent entry point, sibling branch, or weakened input that leaves the defect unfixed while the test stays green is an actionable finding (`needs_cross_check: true` when the path needs context outside the diff).
+4. If a base-commit regression-sensitivity record is supplied, check that the test failed on the base for an assertion reason (not a compile or environment error) and passes on the fixed tree; an `inconclusive` record is not evidence.
+5. State whether a negative or boundary case for the fixed defect class is present; if it is missing, report it at the appropriate severity.
+
 ## Stop Rules
 
 - If changed files or diff are missing, return `needs-fix` with a single finding explaining the missing evidence.

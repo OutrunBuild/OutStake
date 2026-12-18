@@ -82,6 +82,8 @@ When `.harness/policy.json` exists and the task modifies repository files:
 - Completion, readiness, or pass claims require fresh output from the selected matching gate profile.
 - For pre-edit routing, invoke `gate.sh --classify-only` with the exact planned-file set via `--planned-files`.
 - For local current-work verification, invoke `gate.sh` with the exact changed-file set via `--changed-files`. If any Solidity file is involved, also provide diff evidence via `CHANGE_CLASSIFIER_DIFF_FILE` or `GATE_DIFF_BASE`.
+- `fix:` changes that add or modify regression tests must attach a base-regression sensitivity record: run `bash script/harness/prove-regression-sensitivity.sh --base <ref>` and pass `PROVE_RED_RECORD=<path>` to `gate.sh`. `confirmed` is required; `not-a-regression` and `inconclusive` are not evidence. The record is keyed by `(base, inputs_sha256)`; any later edit to `src/`, `test/`, `script/`, `foundry.toml`, or `remappings.txt` makes it stale and gate rejects it. A missing record on a Solidity test change is a gate warning, not a hard block — the delivery rule still expects the record. The record proves only sensitivity; the reviewer's `Regression Test Oracle Review` checks expectation correctness.
+- `forge-lint` baseline drift caused by unchanged accepted findings must use `bash script/harness/forge-lint-baseline.sh rehash --write` after review; full re-snapshot requires explicit `regen --accept-new`.
 - See docs/VERIFICATION.md for profile meanings and command entrypoints.
 
 ## When Not To Trigger Harness

@@ -5,6 +5,8 @@ set -euo pipefail
 #   check — run `forge lint --json`, build the current finding-key set, and fail on any key
 #           absent from script/harness/forge-lint-baseline.json (NEW findings only).
 #   regen — regenerate the baseline file from the current `forge lint --json` output.
+#   rehash — rewrite baseline keys for accepted findings whose source line text changed;
+#            rejects groups whose count grew (new findings).
 #
 # Finding key (content-addressed so line drift does not mass-invalidate the baseline):
 #   <detector-id>|<repo-relative-file>|<first-16-hex-of-sha256(trimmed source line at line_start)>
@@ -14,15 +16,18 @@ set -euo pipefail
 # Exit codes (check): 0 = no new findings; 1 = new findings (printed to stdout);
 # 2 = fail closed (baseline missing/invalid, or forge lint produced no parseable output).
 #
-# Usage: bash script/harness/forge-lint-baseline.sh {check|regen}
+# Usage: bash script/harness/forge-lint-baseline.sh {check|regen|rehash} [--accept-new] [--write|--dry-run]
 
 usage() {
     cat >&2 <<'EOF'
-Usage: bash script/harness/forge-lint-baseline.sh {check|regen}
-  check — exit 0 when every current forge-lint finding is within the baseline;
-          exit 1 printing each NEW finding as `detector file:line`;
-          exit 2 when the baseline is missing/invalid or forge lint fails.
-  regen — regenerate script/harness/forge-lint-baseline.json from current findings.
+Usage: bash script/harness/forge-lint-baseline.sh {check|regen|rehash} [--accept-new] [--write|--dry-run]
+  check  — exit 0 when every current forge-lint finding is within the baseline;
+           exit 1 printing each NEW finding as `detector file:line`;
+           exit 2 when the baseline is missing/invalid or forge lint fails.
+  rehash — rewrite baseline keys for accepted findings whose source line text changed;
+           fails if the same detector/file count grew (new finding).
+           --dry-run (default) only prints candidates; --write applies them.
+  regen  — regenerate script/harness/forge-lint-baseline.json from current findings.
 EOF
 }
 
@@ -40,9 +45,36 @@ command -v forge >/dev/null 2>&1 || die "forge not found in PATH"
 command -v jq >/dev/null 2>&1 || die "jq not found in PATH"
 command -v sha256sum >/dev/null 2>&1 || die "sha256sum not found in PATH"
 
-case "${1:-}" in
-    check|regen) mode="$1" ;;
-    *) usage; die "unsupported mode: ${1:-<none>}" ;;
+mode="${1:-}"
+shift || true
+write_mode=0
+accept_new=0
+case "$mode" in
+    check)
+        [ "$#" -eq 0 ] || { usage; die "check takes no arguments"; }
+        ;;
+    rehash)
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --write) write_mode=1 ;;
+                --dry-run) write_mode=0 ;;
+                *) usage; die "unsupported rehash argument: $1" ;;
+            esac
+            shift
+        done
+        ;;
+    regen)
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --accept-new) accept_new=1 ;;
+                *) usage; die "unsupported regen argument: $1" ;;
+            esac
+            shift
+        done
+        ;;
+    *)
+        usage; die "unsupported mode: ${mode:-<none>}"
+        ;;
 esac
 
 mkdir -p "$repo_root/.harness/tmp"
@@ -62,10 +94,17 @@ collect_findings_tsv() {
     local stderr_file="$tmp_dir/lint.stderr.log"
     local exit_code
     set +e
-    # Anchor to the repo root: forge lint resolves the project from cwd, and an inherited foreign cwd silently lints the wrong project (or nothing).
-    cd "$repo_root"
-    forge lint --json > "$stdout_file" 2> "$stderr_file"
-    exit_code=$?
+    if [ -n "${FORGE_LINT_JSON_FILE:-}" ]; then
+        # Fixture seam for self-tests: feed a saved `forge lint --json` stream.
+        [ -f "$FORGE_LINT_JSON_FILE" ] || die "FORGE_LINT_JSON_FILE does not exist: $FORGE_LINT_JSON_FILE" 2
+        cp "$FORGE_LINT_JSON_FILE" "$stdout_file"
+        exit_code=0
+    else
+        # Anchor to the repo root: forge lint resolves the project from cwd, and an inherited foreign cwd silently lints the wrong project (or nothing).
+        cd "$repo_root"
+        forge lint --json > "$stdout_file" 2> "$stderr_file"
+        exit_code=$?
+    fi
     set -e
 
     if [ ! -s "$stdout_file" ]; then
@@ -119,7 +158,54 @@ build_key_rows() {
     mv "$rows_file.sorted" "$rows_file"
 }
 
-if [ "$mode" = "check" ]; then
+
+# Group key = detector|file.  A content-addressed key can change when its source
+# line text is edited; a group whose count grows (or whose group is new) is a new
+# finding, never a rehash.  Same-count groups are rehash candidates only.
+group_key() {
+    cut -d'|' -f1-2 <<< "$1"
+}
+
+group_counts_file() {
+    local keys_file="$1"
+    awk -F'|' '{print $1"|"$2}' "$keys_file" | LC_ALL=C sort | uniq -c | awk '{count=$1; $1=""; sub(/^ /,""); print $0 "\t" count}' | LC_ALL=C sort
+}
+
+# Sets new_keys_file (current keys whose group is new or whose group count grew)
+# and rehash_keys_file (current keys missing from baseline in stable groups).
+classify_drift() {
+    local current_keys="$1"
+    local baseline_keys="$2"
+    local new_out="$3"
+    local rehash_out="$4"
+    local cur_groups="$tmp_dir/groups.current.tsv"
+    local base_groups="$tmp_dir/groups.baseline.tsv"
+    : > "$new_out"
+    : > "$rehash_out"
+    group_counts_file "$current_keys" > "$cur_groups"
+    group_counts_file "$baseline_keys" > "$base_groups"
+
+    local key group cur_count base_count
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        group="$(group_key "$key")"
+        cur_count="$(awk -F'\t' -v g="$group" '$1 == g {print $2; exit}' "$cur_groups")"
+        base_count="$(awk -F'\t' -v g="$group" '$1 == g {print $2; exit}' "$base_groups")"
+        if [ -z "$base_count" ] || [ "$cur_count" -gt "$base_count" ]; then
+            printf '%s\n' "$key" >> "$new_out"
+        else
+            printf '%s\n' "$key" >> "$rehash_out"
+        fi
+    done < <(LC_ALL=C comm -23 "$current_keys" "$baseline_keys")
+}
+
+find_key_line() {
+    local key="$1"
+    local rows_file="$2"
+    awk -F'\t' -v key="$key" '$1 == key { print $2 " " $3 ":" $4; exit }' "$rows_file"
+}
+
+if [ "$mode" = "check" ] || [ "$mode" = "rehash" ]; then
     [ -f "$baseline_file" ] || die "baseline file is missing: $baseline_file" 2
     jq -e '
         type == "object"
@@ -135,22 +221,74 @@ if [ "$mode" = "check" ]; then
     cut -f1 "$tmp_dir/key_rows.tsv" > "$tmp_dir/current_keys.txt"
     jq -r '.findings[].key' "$baseline_file" | LC_ALL=C sort > "$tmp_dir/baseline_keys.txt"
 
-    new_keys_file="$tmp_dir/new_keys.txt"
-    LC_ALL=C comm -23 "$tmp_dir/current_keys.txt" "$tmp_dir/baseline_keys.txt" > "$new_keys_file"
+    if [ "$mode" = "check" ]; then
+        LC_ALL=C comm -23 "$tmp_dir/current_keys.txt" "$tmp_dir/baseline_keys.txt" > "$tmp_dir/new_keys.txt"
+        if [ -s "$tmp_dir/new_keys.txt" ]; then
+            while IFS= read -r new_key; do
+                printf '%s\n' "$(find_key_line "$new_key" "$tmp_dir/key_rows.tsv")"
+            done < "$tmp_dir/new_keys.txt"
+            echo "forge-lint-baseline: source-line key drift or new finding beyond baseline; review rehash candidates with: bash script/harness/forge-lint-baseline.sh rehash" >&2
+            exit 1
+        fi
+        exit 0
+    fi
 
-    if [ -s "$new_keys_file" ]; then
+    classify_drift "$tmp_dir/current_keys.txt" "$tmp_dir/baseline_keys.txt" "$tmp_dir/new_keys.txt" "$tmp_dir/rehash_keys.txt"
+
+    # rehash mode
+    if [ -s "$tmp_dir/new_keys.txt" ]; then
+        echo "forge-lint-baseline: refusing rehash: NEW finding(s) beyond baseline:" >&2
         while IFS= read -r new_key; do
-            awk -F'\t' -v key="$new_key" '$1 == key { print $2 " " $3 ":" $4; exit }' "$tmp_dir/key_rows.tsv"
-        done < "$new_keys_file"
+            printf '%s\n' "$(find_key_line "$new_key" "$tmp_dir/key_rows.tsv")" >&2
+        done < "$tmp_dir/new_keys.txt"
         exit 1
     fi
-    exit 0
+    if [ ! -s "$tmp_dir/rehash_keys.txt" ]; then
+        echo "forge-lint-baseline: no baseline drift (all current keys match)"
+        exit 0
+    fi
+    echo "forge-lint-baseline: rehash candidates ($(wc -l < "$tmp_dir/rehash_keys.txt" | tr -d '[:space:]')):"
+    while IFS= read -r new_key; do
+        group="$(group_key "$new_key")"
+        new_line="$(find_key_line "$new_key" "$tmp_dir/key_rows.tsv")"
+        new_source="$(awk -F'\t' -v d="${new_line%% *}" -v fl="${new_line#* }" '
+            BEGIN { split(fl, p, ":"); f=p[1]; l=p[2] }
+            $1 == d && $2 == f && $3 == l { print $4; exit }
+        ' "$tmp_dir/findings.tsv")"
+        printf '  %s  source=%s  (old group keys: %s)\n' "$new_line" "${new_source:-<unknown>}" \
+            "$(awk -F'|' -v g="$group" '$1"|"$2 == g {printf "%s ", $3}' "$tmp_dir/baseline_keys.txt")"
+    done < "$tmp_dir/rehash_keys.txt"
+    if [ "$write_mode" -eq 0 ]; then
+        echo "forge-lint-baseline: dry-run only; re-run with --write to rewrite the baseline after reviewing the diff"
+        exit 0
+    fi
+    # fall through to shared rewrite below
 fi
 
-# regen mode
-collect_findings_tsv "$tmp_dir/findings.tsv"
-build_key_rows "$tmp_dir/findings.tsv" "$tmp_dir/key_rows.tsv"
-cut -f1 "$tmp_dir/key_rows.tsv" > "$tmp_dir/current_keys.txt"
+# Shared rewrite path for regen and rehash --write.  Regen rejects new findings
+# unless --accept-new is explicit; rehash already rejected them above.
+if [ "$mode" = "check" ]; then
+    exit 0
+fi
+if [ "$mode" = "regen" ]; then
+    collect_findings_tsv "$tmp_dir/findings.tsv"
+    build_key_rows "$tmp_dir/findings.tsv" "$tmp_dir/key_rows.tsv"
+    cut -f1 "$tmp_dir/key_rows.tsv" > "$tmp_dir/current_keys.txt"
+    if [ -f "$baseline_file" ]; then
+        jq -r '.findings[].key' "$baseline_file" 2>/dev/null | LC_ALL=C sort > "$tmp_dir/baseline_keys.txt" || : > "$tmp_dir/baseline_keys.txt"
+        classify_drift "$tmp_dir/current_keys.txt" "$tmp_dir/baseline_keys.txt" "$tmp_dir/new_keys.txt" "$tmp_dir/rehash_keys.txt"
+        if [ -s "$tmp_dir/new_keys.txt" ] && [ "$accept_new" -eq 0 ]; then
+            echo "forge-lint-baseline: regen rejected: NEW finding(s) beyond baseline:" >&2
+            while IFS= read -r new_key; do
+                printf '%s\n' "$(find_key_line "$new_key" "$tmp_dir/key_rows.tsv")" >&2
+            done < "$tmp_dir/new_keys.txt"
+            echo "forge-lint-baseline: re-run regen --accept-new only after an explicit git-reviewed acceptance" >&2
+            exit 1
+        fi
+    elif [ "$accept_new" -eq 0 ]; then
+        die "baseline file is missing: $baseline_file (pass --accept-new for an explicit initial snapshot)" 1
+    fi
+fi
 
 finding_count="$(wc -l < "$tmp_dir/current_keys.txt" | tr -d '[:space:]')"
 generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

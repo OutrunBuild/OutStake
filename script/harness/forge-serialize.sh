@@ -189,7 +189,7 @@ case "$subcmd" in
                 ;;
             1)
                 printf '%s\n' "$lint_out"
-                echo "forge-serialize: NEW forge-lint findings beyond baseline (listed above); fix them, or re-snapshot as an explicit git-reviewed decision via: bash script/harness/forge-lint-baseline.sh regen" >&2
+                echo "forge-serialize: NEW forge-lint findings beyond baseline (listed above); fix them, or re-snapshot as an explicit git-reviewed decision via: bash script/harness/forge-lint-baseline.sh regen --accept-new (or rehash --write for unchanged accepted findings)" >&2
                 exit 1
                 ;;
             2)
