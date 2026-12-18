@@ -103,6 +103,13 @@ jobs:
         # smoke probe, and the runner-only-crash post-mortem step are gone.
         run: python3 -m pip install slither-analyzer==0.11.6 jsonschema pyyaml
 
+      - name: Install Halmos
+        # Pin the formal tool version so symbolic-check results cannot drift.
+        # Install in an isolated venv so its solver pins do not touch Slither's.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/halmos-venv"
+          "$RUNNER_TEMP/halmos-venv/bin/pip" install --no-cache-dir halmos==0.3.3
+
       - name: Show Forge version
         run: forge --version
 
@@ -114,6 +121,27 @@ jobs:
 
       - name: Run orchestration regression tests
         run: bash script/harness/test-orchestration.sh
+
+      - name: Run Halmos formal verification
+        # Route Halmos's internal forge build through the repo serializer so the
+        # build cache/lint baseline stay under the same serialized path as every
+        # other compile-capable forge invocation.
+        run: |
+          shim="$(mktemp -d)"
+          trap 'rm -rf "$shim"' EXIT
+          cat > "$shim/forge" <<'SHIM'
+          #!/usr/bin/env bash
+          export PATH="$HALMOS_REAL_PATH"
+          exec bash "$HALMOS_SERIALIZER" "$@"
+          SHIM
+          chmod +x "$shim/forge"
+          export HALMOS_REAL_PATH="$PATH"
+          export HALMOS_SERIALIZER="$GITHUB_WORKSPACE/script/harness/forge-serialize.sh"
+          PATH="$shim:$PATH" taskset -c 0-1 "$RUNNER_TEMP/halmos-venv/bin/halmos" \
+            --root "$GITHUB_WORKSPACE" \
+            --contract WadRayMathFormal \
+            --solver-timeout-assertion 8000 \
+            --no-status
 
       - name: Upload gate run record
         if: always()

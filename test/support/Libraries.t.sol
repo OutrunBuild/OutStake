@@ -50,6 +50,26 @@ contract WadRayMathTest is Test {
     }
 }
 
+/// @notice Symbolic properties for the ray-domain division helper.
+/// @dev Run with Halmos. The domain assumptions mirror the assembly overflow guard in `rayDiv`, so the
+///      property covers every input the function accepts instead of only sampled examples.
+contract WadRayMathFormal is Test {
+    using WadRayMath for uint256;
+
+    /// @notice Accepted inputs produce exactly the half-up rounded quotient of `a * RAY / b`.
+    function check_RayDivMatchesHalfUpQuotient(uint256 a, uint256 b) external pure {
+        vm.assume(b > 0);
+        uint256 half = b / 2;
+        uint256 maxNumerator = type(uint256).max - half;
+        vm.assume(a <= maxNumerator / WadRayMath.RAY);
+
+        uint256 result = WadRayMath.rayDiv(a, b);
+        uint256 expected = (a * WadRayMath.RAY + half) / b;
+
+        assertEq(result, expected, "rayDiv differs from the half-up quotient");
+    }
+}
+
 // ============================================================================
 // ArrayLib Tests
 // ============================================================================

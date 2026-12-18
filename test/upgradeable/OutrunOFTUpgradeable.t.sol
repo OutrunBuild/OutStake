@@ -1026,3 +1026,89 @@ contract OutrunRateLimiterSequenceInvariantTest is StdInvariant, Test {
         assertFalse(handler.ghostUnexpectedRevertSeen(), "outflow reverted with an unexpected reason");
     }
 }
+
+/// @notice Stateful handler exercising inbound credit and outbound debit on one OFT.
+contract OftSupplyConservationHandler is Test {
+    OutrunUpgradeableOftHarness internal immutable oft;
+    address[4] internal actors;
+
+    uint256 public ghostMinted;
+    uint256 public ghostBurned;
+    uint256 public successfulCredits;
+    uint256 public successfulDebits;
+
+    constructor(OutrunUpgradeableOftHarness oft_) {
+        oft = oft_;
+        actors[0] = address(0xA11CE);
+        actors[1] = address(0xB0B);
+        actors[2] = address(0xCAFE);
+        actors[3] = address(0xD00D);
+    }
+
+    function credit(uint256 actorSeed, uint256 amountSeed) external {
+        address to = actors[actorSeed % actors.length];
+        uint256 amount = bound(amountSeed, 0, 1_000_000 ether);
+        try oft.exposedCredit(to, amount, 0) returns (uint256 received) {
+            ghostMinted += received;
+            ++successfulCredits;
+        } catch {}
+    }
+
+    function debit(uint256 actorSeed, uint256 amountSeed) external {
+        address from = actors[actorSeed % actors.length];
+        uint256 balance = oft.balanceOf(from);
+        if (balance == 0) return;
+        uint256 amount = bound(amountSeed, 1, balance);
+        try oft.exposedDebit(from, amount, 0, 101) returns (uint256 sent, uint256) {
+            ghostBurned += sent;
+            ++successfulDebits;
+        } catch {}
+    }
+}
+
+/// @title OFT public send supply conservation invariant
+/// @notice Across arbitrary credit and debit sequences the OFT total supply equals the initial
+///         seed plus credited amounts minus debited amounts, so every cross-chain send burns exactly
+///         what is recorded and every credit mints exactly its returned amount.
+contract OutrunOFTSupplyConservationInvariantTest is StdInvariant, Test {
+    OutrunUpgradeableOftHarness internal oft;
+    OftSupplyConservationHandler internal handler;
+    uint256 internal initialSupply;
+
+    address internal constant OWNER = address(0xA11CE);
+    address internal constant SEEDED_HOLDER = address(0xBEEF);
+
+    function setUp() external {
+        MockLzEndpoint endpoint = new MockLzEndpoint();
+        OutrunUpgradeableOftHarness implementation = new OutrunUpgradeableOftHarness(18, address(endpoint));
+        oft = OutrunUpgradeableOftHarness(
+            ProxyTestHelper.deploy(
+                address(implementation),
+                abi.encodeCall(OutrunUpgradeableOftHarness.initialize, ("Outrun OFT", "OFT", OWNER))
+            )
+        );
+        oft.exposedCredit(SEEDED_HOLDER, 1_000 ether, 0);
+        initialSupply = oft.totalSupply();
+
+        handler = new OftSupplyConservationHandler(oft);
+        targetContract(address(handler));
+    }
+
+    /// @notice Supply equals the seed plus successful credits minus successful debits.
+    function invariant_supplyEqualsSeedPlusCreditsMinusDebits() external view {
+        assertEq(
+            oft.totalSupply() + handler.ghostBurned(),
+            initialSupply + handler.ghostMinted(),
+            "OFT supply must conserve across credit and debit"
+        );
+    }
+
+    /// @notice Canary proving both the credit mint and debit burn paths are reachable with real balances.
+    function test_SupplyLifecycleReachable() external {
+        handler.credit(0, 50 ether);
+        handler.debit(0, 50 ether);
+
+        assertGt(handler.successfulCredits(), 0, "credit path not reached");
+        assertGt(handler.successfulDebits(), 0, "debit path not reached");
+    }
+}
