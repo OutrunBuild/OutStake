@@ -13,9 +13,31 @@ Read this file before editing any `.sol` file (all scopes), writing tests or moc
 - Inline trivial single-use logic unless extraction clearly improves comprehension.
 - Solidity style and best practices for each scope are maintained as nested `AGENTS.md` files whose **single source of truth** is the nested file itself: `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md`. The per-scope `.claude/rules/*.md` files (`solidity-contracts.md` for `src/`, `solidity-tests.md` for `test/`, `solidity-scripts.md` for `script/`) are **generated from** those nested files — after editing a nested `AGENTS.md`, regenerate them by running `bash script/harness/sync-agent-docs.sh`.
 
+## Code-Length Prechecks (high priority)
+
+- `code.length` / `extcodesize` proves only that *some* code exists —
+  any contract passes. It cannot validate the intended contract,
+  interface, or state; address correctness is off-chain (config,
+  multisig review, probes).
+- Do not add a presence check that merely renames an already
+  fail-closed empty-return / ABI-decode revert into a nicer error
+  or earlier revert. Let the first call needing return data fail
+  on its own.
+- Allowed only when: (a) presence changes control flow (reuse vs
+  deploy, salt-consumed detection); (b) it blocks a proven silent
+  success the next call would miss (clone/delegatecall to a
+  codeless target, ERC-20 empty return); or (c) code presence
+  itself is the enforced property (e.g. contract-only entrypoints).
+- Every allowed check needs a test or trace showing what goes
+  wrong when it is removed. No proof, or unsure → omit.
+- Keep only the minimal error/test the proof justifies. No
+  label-only checks, errors, interfaces, tests, or doc entries;
+  remove existing label-only checks (and revise specs in the same
+  changeset) when touching that code.
+
 ## Doc-Code Citation Convention
 
-- All documents under `docs/` except the `review/` subdirectory must cite code in `File.sol::function` or `File.sol` form (e.g. `Contract.sol::functionName`).
+- Documents under `docs/` other than the `review/` subdirectory, when they cite code, must cite it in `File.sol::function` or `File.sol` form (e.g. `Contract.sol::functionName`); documents that cite no code are not required to cite code.
 - Do not write code line numbers in these documents (e.g. `Contract.sol:130-131`): line numbers drift as code evolves and distort doc anchors; function names/symbols are the stable anchors.
 - New or modified documents must follow this convention; when reviewing these documents, treat violations as minor-level findings.
 
