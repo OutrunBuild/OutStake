@@ -2,6 +2,7 @@ module.exports = {
     extends: "solhint:recommended",
     rules: {
         "compiler-version": ["error", "^0.8.38"],
+        "duplicated-imports": "error",
         "func-name-mixedcase": "off",
         "func-visibility": ["error", { ignoreConstructors: true }],
         "function-max-lines": "off",
@@ -17,8 +18,11 @@ module.exports = {
         "import-path-check": "off",
         "max-states-count": "off",
         "no-empty-blocks": "off",
+        "no-global-import": "error",
         "no-inline-assembly": "off",
+        "state-visibility": "error",
         "use-natspec": "off",
-        "var-name-mixedcase": "off"
+        "var-name-mixedcase": "off",
+        "visibility-modifier-order": "error"
     }
 };

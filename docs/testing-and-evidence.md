@@ -38,17 +38,7 @@
 
 ## Harness 映射
 
-`.harness/policy.json` 的 `test_mapping` 当前把证据归到：
-
-- assets：`test/upgradeable/OutrunOFTUpgradeable.t.sol`、`test/upgradeable/OutrunRateLimiterStorageLayout.t.sol`、`test/upgradeable/OutrunUniversalAssetsUpgradeable.t.sol`
-- position：`test/upgradeable/OutrunStakingPositionUpgradeable.t.sol`、`test/upgradeable/OutrunStakingPositionFuzzUpgradeable.t.sol`、`test/upgradeable/OutrunStakingPositionInvariantUpgradeable.t.sol`、`test/upgradeable/OutrunStakingPositionStorageLayout.t.sol`
-- psm：`test/psm/OutrunPSM.t.sol`
-- usr：`test/usr/OutrunUSRVault.t.sol`
-- router：`test/upgradeable/OutrunRouterUpgradeable.t.sol`、`test/upgradeable/OutrunRouterFuzzUpgradeable.t.sol`、`test/upgradeable/RouterProxyIntegration.t.sol`、`test/upgradeable/RouterReentrancyGuardUpgradeable.t.sol`、`test/upgradeable/RouterEndToEndConservationUpgradeable.t.sol`
-- yield：`test/upgradeable/SYUpgradeable.t.sol`、`test/upgradeable/SYAdaptersUpgradeable.t.sol`、`test/upgradeable/SYAdaptersFork.t.sol`、`test/upgradeable/OracleSetterUpgradeable.t.sol`、`test/upgradeable/SweepResidual.t.sol`、`test/upgradeable/SYPerActorConservationUpgradeable.t.sol`、`test/upgradeable/SkyL2DeviationGuardInvariantUpgradeable.t.sol`、`test/upgradeable/CrossBlockPreviewDriftUpgradeable.t.sol`、`test/upgradeable/L2OracleBackedInit.t.sol`、`test/upgradeable/L2OracleRateBreakerUpgradeable.t.sol`（oracle-backed 基类锚点偏差熔断专项套件，已同步 policy.json test_mapping）
-- deployment：`test/deploy/OutstakeScriptUpgradeable.t.sol`、`test/deploy/YieldDeployScriptUpgradeable.t.sol`、`test/upgradeable/OutstakeScriptMockSYDeploy.t.sol`、`test/deploy/OutstakeRouterDriftFix.t.sol`
-- libraries：`test/support/Libraries.t.sol`、`test/support/TokenHelper.t.sol`、`test/support/MockOracleWarnings.t.sol`
-- security：`test/upgradeable/AdversarialTestsUpgradeable.t.sol`（该域 rule paths 当前仅覆盖 `^src/position/.*\.sol$`——文件含 `AdversarialTests`/`PositionReentrancyTest`（被测对象为 OutrunStakingPositionUpgradeable，mock SY 栈）与 `OracleFailClosedTest`（真实 `OutrunExchangeOracleAdapter` → 真实 `OutrunL2StakedTokenSYUpgradeable` proxy（含真实 `OutrunUniversalAssetsUpgradeable`）的 stale-feed fail-closed 链路））
+完整测试映射真源位于 `.harness/policy.json` 的 `test_mapping`（按 `assets` / `position` / `psm` / `usr` / `router` / `yield` / `deployment` / `libraries` / `security` 分组）与 `testing_gaps`，由 `gate.sh`（`test_mapping_missing`）与 `script/harness/test-orchestration.sh` 机械校验，此处不再手工抄录以免漂移。其中 `security` 域当前映射 `test/upgradeable/AdversarialTestsUpgradeable.t.sol`（含 `AdversarialTests`、`PositionReentrancyTest` 与真实 `OutrunExchangeOracleAdapter` → `OutrunL2StakedTokenSYUpgradeable` 的 `OracleFailClosedTest`）。
 
 ## 仍需留意
 

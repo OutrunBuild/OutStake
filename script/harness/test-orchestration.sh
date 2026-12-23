@@ -3125,4 +3125,31 @@ if unclassified:
     sys.exit(1)
 PY
 
+# Verify check-prose-invariants.sh passes on the real repo and fails RED on every rule.
+bash script/harness/check-prose-invariants.sh --root "$repo_root" >/dev/null
+prose_fixture="$(mktemp -d)"
+mkdir -p "$prose_fixture/docs/spec" "$prose_fixture/src" "$prose_fixture/test" "$prose_fixture/.harness/runtime"
+printf 'See Foo.sol:12-15 and docs/superpowers/plan.md and docs/audits/r1.md\n' > "$prose_fixture/docs/spec/s.md"
+printf '// fix for F-007\ncontract FooUpgradeable is Initializable {}\n' > "$prose_fixture/src/FooUpgradeable.sol"
+printf 'abstract contract BarBaseUpgradeable is Initializable {}\n' > "$prose_fixture/src/BarBaseUpgradeable.sol"
+printf 'contract BadTest is FooUpgradeable {}\ncontract BadAbsTest is BarBaseUpgradeable {}\n' > "$prose_fixture/test/Bad.t.sol"
+printf '# Unlisted\n' > "$prose_fixture/.harness/runtime/unlisted.md"
+printf '# Trace\n' > "$prose_fixture/docs/TRACEABILITY.md"
+set +e
+prose_json="$(bash script/harness/check-prose-invariants.sh --root "$prose_fixture" --json 2>/dev/null)"
+prose_rc=$?
+set -e
+rm -rf "$prose_fixture"
+[ "$prose_rc" -eq 1 ]
+jq -e '
+  .ok == false and
+  ([.violations[].rule] | unique | sort) == [
+    "audit-review-containment",
+    "doc-line-number-citation",
+    "runtime-traceability-sync",
+    "superpowers-doc-ref",
+    "test-upgradeable-inheritance"
+  ]
+' <<<"$prose_json" >/dev/null
+
 echo "orchestration tests passed"

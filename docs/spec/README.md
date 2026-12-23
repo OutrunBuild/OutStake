@@ -2,7 +2,7 @@
 
 本文档是 `docs/spec/` 的入口索引，列出全部规范文档及其职责，并定义规范正文的语言与代码引用约定。
 
-文档分层、规范文本分类、冲突状态机与 ADR 机制的真源见 [docs/ARCHITECTURE.md §4](../ARCHITECTURE.md)；术语定义见 [docs/GLOSSARY.md](../GLOSSARY.md)；实现证据说明见 [docs/IMPLEMENTATION_EVIDENCE.md](../IMPLEMENTATION_EVIDENCE.md)；架构决策记录索引位于本地-only 的 `docs/adr/README.md`（gitignored，不随仓库分发）。
+文档分层、规范文本分类、冲突状态机与 ADR 机制的真源见 [docs/ARCHITECTURE.md §4](../ARCHITECTURE.md)；术语定义见 [docs/GLOSSARY.md](../GLOSSARY.md)；实现证据说明见 [docs/IMPLEMENTATION_EVIDENCE.md](../IMPLEMENTATION_EVIDENCE.md)；架构决策记录索引见 [docs/adr/README.md](../adr/README.md)（Git-tracked）。
 
 ## 1. 规范集索引
 
@@ -68,13 +68,13 @@
 - `script/harness/check-spec-anchors.sh` 校验所有非跳过段落中的代码引用；范围是 `docs/spec/**/*.md` 加 policy `orchestration_rules.spec_anchors.product_truth_root_docs` 列出的根文档，fenced code block 不参与提取。
 - 校验状态 `current` / `stale` / `missing` 由 checker 派生而非手写；baseline v2（`script/harness/spec-anchors-baseline.json`）仅记录 `unresolved_anchors`，流程约定 shrink-only，增长受 gate `spec_baseline_growth` 守卫。
 - 引用应指向实际承载该行为的源码或测试文件；路径与符号解析遵循 fail-closed、external allowlist 与 import closure 规则，完整规则见 [docs/ARCHITECTURE.md §4.2](../ARCHITECTURE.md)。
-- ADR 属 Decision 层架构决策记录，不是规范正文，也不参与规范集索引；ADR store 为本地-only（`docs/adr/**` 被 `.gitignore` 忽略，不提交、不推送远程，clean clone/CI 缺失时 ADR 检查跳过并输出 `adr_status=skipped`）。ADR 文件不引用代码（不得出现源码 / 测试 / 脚本路径、Solidity 文件名、扩展名为 `.sh` / `.py` / `.js` / `.ts` 的裸脚本文件名或代码锚点），只引用 `docs/**` 文档与其他 ADR；checker 以 `code_reference` 强制。代码仍不得引用 ADR 或 docs，开源代码注释保持自包含。
+- ADR 属 Git-tracked Decision 层架构决策记录（`local_only: false`），不是规范正文，也不参与规范集索引；ADR 可自由引用代码以保持清晰可追溯，而开源代码仍不得引用 ADR 或 `docs/`（单向隔离，见 [docs/adr/README.md](../adr/README.md)）。
 
 ## 3. 相关真源
 
 - 文档分层、冲突状态机与 ADR 机制：[docs/ARCHITECTURE.md](../ARCHITECTURE.md)
 - 术语表：[docs/GLOSSARY.md](../GLOSSARY.md)
 - 实现证据说明与机器入口：[docs/IMPLEMENTATION_EVIDENCE.md](../IMPLEMENTATION_EVIDENCE.md)
-- 架构决策记录索引（本地-only，不随仓库分发）：`docs/adr/README.md`
+- 架构决策记录索引：[docs/adr/README.md](../adr/README.md)
 - 验证与 gate profile：[docs/VERIFICATION.md](../VERIFICATION.md)
 - 控制文件与产物位置：[docs/TRACEABILITY.md](../TRACEABILITY.md)

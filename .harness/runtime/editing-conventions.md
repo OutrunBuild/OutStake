@@ -1,51 +1,23 @@
 # Editing Conventions
 
-Read this file before editing any `.sol` file (all scopes), writing tests or mocks, editing `docs/`, or editing a nested `src/AGENTS.md` / `script/AGENTS.md` / `test/AGENTS.md`.
+Read before editing `.sol` files, tests/mocks, `docs/`, or nested `{src,script,test}/AGENTS.md`.
 
 ## Beginner-Readable Code (high priority)
 
-- Optimize for code a beginner can read top to bottom.
-- Favor beginner-readable names over protocol jargon, abbreviations, or internal shorthand.
-- If a specialized term must stay, explain it at first use in a short local comment.
-- Add short implementation comments for non-obvious business logic, invariants, or cross-step reasoning. NatSpec alone is not enough.
-- Many tiny single-use helpers make code harder to follow because readers must jump around.
-- Extract a helper only when it clearly improves readability, naming, reuse, or testability.
-- Inline trivial single-use logic unless extraction clearly improves comprehension.
-- Solidity style and best practices for each scope are maintained as nested `AGENTS.md` files whose **single source of truth** is the nested file itself: `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md`. The per-scope `.claude/rules/*.md` files (`solidity-contracts.md` for `src/`, `solidity-tests.md` for `test/`, `solidity-scripts.md` for `script/`) are **generated from** those nested files — after editing a nested `AGENTS.md`, regenerate them by running `bash script/harness/sync-agent-docs.sh`.
+- Optimize for top-to-bottom readability by a newcomer: prefer plain names over protocol jargon or shorthand; explain unavoidable domain terms in a short comment at first use.
+- Add short implementation comments for non-obvious business logic, invariants, or cross-step reasoning (NatSpec alone is not enough).
+- Extract a helper only when it clearly improves readability, naming, reuse, or testability; inline trivial single-use helpers rather than forcing readers to jump around.
 
-## Code-Length Prechecks (high priority)
+## Code-Length Prechecks (high priority — canonical rule)
 
-- `code.length` / `extcodesize` proves only that *some* code exists —
-  any contract passes. It cannot validate the intended contract,
-  interface, or state; address correctness is off-chain (config,
-  multisig review, probes).
-- Do not add a presence check that merely renames an already
-  fail-closed empty-return / ABI-decode revert into a nicer error
-  or earlier revert. Let the first call needing return data fail
-  on its own.
-- Allowed only when: (a) presence changes control flow (reuse vs
-  deploy, salt-consumed detection); (b) it blocks a proven silent
-  success the next call would miss (clone/delegatecall to a
-  codeless target, ERC-20 empty return); or (c) code presence
-  itself is the enforced property (e.g. contract-only entrypoints).
-- Every allowed check needs a test or trace showing what goes
-  wrong when it is removed. No proof, or unsure → omit.
-- Keep only the minimal error/test the proof justifies. No
-  label-only checks, errors, interfaces, tests, or doc entries;
-  remove existing label-only checks (and revise specs in the same
-  changeset) when touching that code.
+- `code.length` / `extcodesize` proves only that *some* code exists — any deployed contract passes. It cannot validate address identity, expected interface, or state (address correctness is off-chain).
+- Never add a presence precheck whose only effect is converting/renaming an already fail-closed empty-return or ABI-decode revert into a custom error or earlier revert. Let the first direct call requiring return data fail closed on its own.
+- Allowed **only** for: (a) a behavioral control-flow gate (artifact reuse vs deploy, salt-consumed detection); (b) blocking a proven silent success the next operation would miss (`delegatecall`/clone to a codeless target, ERC-20 empty-return semantics); or (c) a semantic contract-account presence gate where code presence itself is the enforced property.
+- Require explicit proof (a trace or regression test showing observable behavior differs when the check is removed, and for silent-success prevention that the next op does not fail closed). No proof or unsure → omit. Keep only the minimal error/test justified by proof; remove existing label-only checks (and their dedicated errors/interfaces/tests/docs, revising specs in the same changeset) when touching that code.
 
-## Doc-Code Citation Convention
+## Mock Fidelity & Test Placement
 
-- Documents under `docs/` other than the `review/` subdirectory, when they cite code, must cite it in `File.sol::function` or `File.sol` form (e.g. `Contract.sol::functionName`); documents that cite no code are not required to cite code.
-- Do not write code line numbers in these documents (e.g. `Contract.sol:130-131`): line numbers drift as code evolves and distort doc anchors; function names/symbols are the stable anchors.
-- New or modified documents must follow this convention; when reviewing these documents, treat violations as minor-level findings.
-
-## Test Code Rules
-
-- Test contracts must NOT inherit upgradeable production contracts (those using `Initializable`, proxy patterns, or storage-in-heritage layouts). Use interfaces, abstract contracts, or standalone implementations to simulate dependencies.
-- Test contracts MAY inherit non-upgradeable production contracts (plain contracts without initializer logic or proxy storage risks).
-- Mock contracts go in the `mocks/` subdirectory of the test area they serve (e.g. `test/support/mocks/`, `test/upgradeable/mocks/`, `test/deploy/mocks/`). Do not co-locate mock files with test files.
-- Mock contracts reuse interfaces from `src/`. Define test-only interfaces only when src/ interfaces are insufficient.
-- **Exception:** Test contracts may inherit an upgradeable `src/` contract only when it is declared `abstract contract` — either to implement its abstract functions for unit testing, or to expose its internal `pure`/`view` functions. Such harnesses must live in the area's `mocks/` subdirectory.
-- Mock fidelity is part of Test Code Rules: every mock must model every seam the tested path depends on. A mock that intentionally models only part of a production interface MUST declare `@dev Partial mock:` in its header NatSpec and enumerate the modeled and unmodeled seams. Token-surface seams (`getTokensIn`/`getTokensOut` vs `isValidTokenIn`/`isValidTokenOut`) must be mutually consistent; redeem must not mint new mock SY to satisfy a token-out path.
+- Mocks go in the area's `mocks/` subdirectory (e.g. `test/support/mocks/`, `test/upgradeable/mocks/`, `test/deploy/mocks/`); reuse `src/` interfaces unless insufficient.
+- Every mock implementing a production interface must model every seam the tested path depends on. If a mock intentionally models only part of an interface, its header NatSpec MUST include `@dev Partial mock:` listing modeled and unmodeled seams.
+- Token-surface seams must stay consistent: `getTokensIn`/`getTokensOut` must match `isValidTokenIn`/`isValidTokenOut`, and `redeem` must not mint new mock SY to satisfy a token-out path.
+- Mechanical rules enforced by `script/harness/check-prose-invariants.sh` and `gate.sh`: no `File.sol:123` line-number citations in `docs/` (use `File.sol::symbol`), no test inheritance of concrete upgradeable `src/` contracts (abstract upgradeable harnesses allowed only under `*/mocks/*`), and `.claude/rules/solidity-*.md` stay synced via `bash script/harness/sync-agent-docs.sh`.

@@ -13,12 +13,20 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
 REPO_LABEL = "OutStake"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 GLOBAL_GUARD = pathlib.Path.home() / ".local/share/destructive-git-guard/block-destructive-git.sh"
+
+# Match raw compile-capable forge invocations at command start or after shell separators
+# (allowing optional leading env assignments). Excludes forge-serialize.sh, read-only
+# `forge test --list`, and non-compile subcommands (`forge fmt|lint|config|--version`).
+RAW_FORGE_COMPILE_RE = re.compile(
+    r"(?:^|[;&|\n]|&&|\|\||\$\(|`)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*forge\s+(build|compile|test)\b([^\n;&|]*)"
+)
 
 
 def deny(reason: str) -> dict:
@@ -30,6 +38,21 @@ def is_blocked_env_path(path: str) -> bool:
         return False
     base = os.path.basename(path)
     return base == ".env" or (base.startswith(".env.") and base != ".env.example")
+
+
+def check_raw_forge_compile(cmd: str) -> dict:
+    if not cmd:
+        return {}
+    for m in RAW_FORGE_COMPILE_RE.finditer(cmd):
+        subcmd = m.group(1)
+        rest = m.group(2) or ""
+        if subcmd == "test" and "--list" in rest:
+            continue
+        return deny(
+            f"{REPO_LABEL}: raw `forge {subcmd}` is blocked to protect the incremental via_ir cache. "
+            f"Run `bash script/harness/forge-serialize.sh {subcmd} ...` instead."
+        )
+    return {}
 
 
 def check_with_global_guard(cmd: str) -> dict:
@@ -80,7 +103,11 @@ def evaluate(payload: dict) -> dict:
         return {}
 
     if name == "run_command":
-        return check_with_global_guard(str(args.get("CommandLine") or ""))
+        cmd = str(args.get("CommandLine") or "")
+        forge_res = check_raw_forge_compile(cmd)
+        if forge_res:
+            return forge_res
+        return check_with_global_guard(cmd)
 
     return {}
 
@@ -93,6 +120,12 @@ def self_test() -> int:
         ("block subagent branch", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "branch"}}}, "deny"),
         ("block subagent share", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "share"}}}, "deny"),
         ("allow subagent inherit", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "inherit"}}}, "allow"),
+        ("block raw forge build", {"toolCall": {"name": "run_command", "args": {"CommandLine": "forge build"}}}, "deny"),
+        ("block raw forge compile", {"toolCall": {"name": "run_command", "args": {"CommandLine": "FOO=1 forge compile"}}}, "deny"),
+        ("block chained raw forge test", {"toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi && forge test --match-path test/a.t.sol"}}}, "deny"),
+        ("allow forge-serialize build", {"toolCall": {"name": "run_command", "args": {"CommandLine": "bash script/harness/forge-serialize.sh build"}}}, "allow"),
+        ("allow forge fmt", {"toolCall": {"name": "run_command", "args": {"CommandLine": "forge fmt --check"}}}, "allow"),
+        ("allow forge test --list", {"toolCall": {"name": "run_command", "args": {"CommandLine": "forge test --list --match-path test/a.t.sol"}}}, "allow"),
     ]
     if GLOBAL_GUARD.is_file():
         cases.extend([

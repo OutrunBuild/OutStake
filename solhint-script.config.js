@@ -7,6 +7,8 @@ module.exports = {
         ...base.rules,
         // Deployment scripts print operator-facing diagnostics; console output costs no on-chain gas.
         "no-console": "off",
+        // Script files include forge-std/Script.sol via a single global import.
+        "no-global-import": "off",
         // Script revert strings are operator-facing diagnostics; the 32-char limit is a prod gas concern.
         "reason-string": "off",
         // Gas rules model deployed-bytecode costs; script bytecode is never deployed.

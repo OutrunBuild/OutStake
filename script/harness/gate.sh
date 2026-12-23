@@ -2557,6 +2557,21 @@ if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/check-agent-role
     fi
 fi
 
+# Verify mechanically enforceable doc/test/containment invariants.
+if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/check-prose-invariants.sh" ]; then
+    prose_inv_output="$(mktemp "$repo_root/.harness/tmp/prose-invariants.XXXXXX")"
+    register_cleanup "$prose_inv_output"
+    set +e
+    bash "$repo_root/script/harness/check-prose-invariants.sh" --root "$repo_root" > "$prose_inv_output" 2>&1
+    prose_inv_exit=$?
+    set -e
+    if [ "$prose_inv_exit" -ne 0 ]; then
+        cat "$prose_inv_output" >&2
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "prose/doc/test invariant check failed (run bash script/harness/check-prose-invariants.sh)" "prose-invariants" "error"
+    fi
+fi
+
 # Fixture test for the forge-lint baseline manager (uses a temp repo + the
 # FORGE_LINT_JSON_FILE seam; never touches the real baseline).
 if [ "$hard_blocked" -eq 0 ] && [ -f "$repo_root/script/harness/test-forge-lint-baseline.sh" ]; then
