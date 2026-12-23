@@ -2,7 +2,7 @@
 
 ## 目标
 
-本文只基于当前 upgradeable 真源整理权限边界：
+本规范规定以下合约的权限边界：
 
 - `src/assets/base/OutrunUniversalAssetsUpgradeable.sol`
 - `src/psm/OutrunPSMUpgradeable.sol`（随 T1 落地）

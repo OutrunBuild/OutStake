@@ -383,44 +383,82 @@ Genesis 入口（双门与双门之外的杠杆创世门）:
 
 ## 4. 文档分层（Doc Layering）
 
+本节是文档分层、规范文本分类、ADR 机制与冲突状态机的唯一 home；其他文件只引用本节，不复述规则正文（OutStake 无独立 canonical-home index）。
+
 当前文档系统按四层组织：
 
-1. Harness Contract 层
+1. Harness Contract 层（流程、路由、验证与阻断的机器真源）
    - `AGENTS.md`
    - `CLAUDE.md`
-   - `.harness/policy.json`
-   - `script/harness/gate.sh`
+   - `.harness/**`（policy / schemas / runtime / baselines）
+   - `script/harness/**`
    - `README.md`
-   - `.github/workflows/test.yml`
-   - `.githooks/*`
+   - `.github/workflows/**`
+   - `.githooks/**`
    - `.claude/settings.json`
-2. Product Truth 层（当前规则真源）
-   - `docs/spec/protocol.md`（系统目标与模块边界）
-   - `docs/spec/router/router-and-user-flows.md`（完整路由路径分析）
-   - `docs/spec/position/state-machines.md`（状态机与暂停矩阵）
-   - `docs/spec/position/accounting.md`（账务规则、背书不变式与三行对账式）
-   - `docs/spec/psm/peg-stability-module.md`（PSM 行为规格）
-   - `docs/spec/usr/usr-vaults.md`（USR 行为规格）
-   - `docs/spec/access-control.md`（权限边界）
-   - `docs/spec/yield/yield-adapters.md`（adapter 行为与缺口）
-   - `docs/spec/yield/oracles-and-integrations.md`（外部集成边界）
-   - `docs/spec/common-foundations.md`（library 基础语义）
-   - `docs/deployment.md`（部署入口与环境变量）
-   - `docs/implementation-map.md`（surface 表格索引）
-   - `docs/testing-and-evidence.md`（测试分层与证据强度）
+   - `docs/TRACEABILITY.md`
+   - `docs/VERIFICATION.md`
+   - `docs/SECURITY_AND_APPROVALS.md`
+   - `docs/testing-and-evidence.md`
+2. Product Truth 层（产品应当怎样的当前 approved revision）
+   - `docs/spec/**`（全部；索引与规范语言约定见 `docs/spec/README.md`）
    - `docs/ARCHITECTURE.md`（本文件：系统级模块地图）
    - `docs/GLOSSARY.md`（术语表）
-   - `docs/TRACEABILITY.md`（规则到证据追溯）
-   - `docs/VERIFICATION.md`（验证入口指南）
-   - `docs/SECURITY_AND_APPROVALS.md`（安全审阅规则）
-3. Implementation Evidence 层（规则落地证据）
+   - `docs/implementation-map.md`（surface 表格索引）
+   - `docs/deployment.md`（部署入口与环境变量）
+3. Decision 层（意图变更）
+   - 载体：用户明确指令或批准计划，记录于 `.harness/runtime/main-session-contract.md` 授权证据协议（授权来源 + selected spec files + 批准行为）；Human 为批准主体。
+   - 架构决策记录：`docs/adr/**`（Git 追踪，`local_only: false`，随仓库分发；见 §4.4）。
+   - Decision 只记录意图；只能经规范修订记录进入 Product Truth，本身不能直接充当规范真源，也不得绕过 Harness Contract。
+4. Implementation Evidence 层（规则落地证据）
    - `src/**`
    - `test/**`
+   - `script/**`（部署脚本，非 `script/harness/**`）
+   - `deployments/**`
+   - gate / 部署命令产物
+   - 说明与机器证据入口：`docs/IMPLEMENTATION_EVIDENCE.md`（不构成第二真源）
 
-冲突处理顺序：
+### 4.1 按问题域定权威
 
-- 当前规则判断以 Product Truth 层为准，并用 Implementation Evidence 层核验。
-- 若 `docs/spec/*.md` 与 `src/**` 冲突，以 `src/**` 为准。
+- 流程 / 路由 / 验证 / 阻断 → Harness Contract 层（`.harness/policy.json` 与 `script/harness/gate.sh` 的机读结果优先）。
+- 产品应当怎样 → Product Truth 层当前 approved revision（`docs/spec/**` + 本层列出的产品根文档）。
+- 现在实际怎样 → Implementation Evidence 层当前 revision 的可复现验证（代码、测试、gate、部署产物）。
+- 意图变更 / 架构决策 → Decision 层（授权证据协议与 Git 追踪的 `docs/adr/**`），受 Harness Contract 层约束。
+
+### 4.2 规范文本的分类与校验
+
+- 规范性规则：Product Truth 层的应然规则，正文默认具有规范性；规范用语使用 `必须` / `不得` / `应当` / `不应` / `可以`（语义对齐 RFC 2119 / RFC 8174），只能经规范修订改变。不得使用行内证据标签或行内规范性标签；规则不需要行内徽章证明其规范性。
+- 实现事实与证据：当前实现状态、测试覆盖、部署产物与 gate / CI 结果属于 Implementation Evidence 层（说明入口 `docs/IMPLEMENTATION_EVIDENCE.md`），不是第二真源，不写入 Product Truth 正文作为行内证据断言。Product Truth 可保留指向代码的 `File.sol::<symbol>` 可追溯性引用（测试写作 `*.t.sol::<test>`）。
+- 缺口 / 状态标记：`[目标规范]`（目标规则）、`[未知]`（未知缺口）、`[已知缺口]`（已知缺口）不构成当前一致性要求。段落含任一标记时该段为跳过段，其中的代码引用整体跳过（不校验、不入结果）；标记不替代规范语义评审。环境事实不写入 Product Truth 规范正文，真实部署 / 环境值由生成部署产物或运维文档（如 `deployments/`、`docs/deployment.md`）承载。
+
+检查范围是 `docs/spec/**/*.md` 加 policy `orchestration_rules.spec_anchors.product_truth_root_docs` 列出的根文档（当前为 `docs/ARCHITECTURE.md`、`docs/GLOSSARY.md`、`docs/implementation-map.md`、`docs/deployment.md`）；fenced code block 内的示例文本不参与锚点提取。`script/harness/check-spec-anchors.sh` 校验所有非跳过段落中的 `File.sol::<symbol>` 引用；引用仅作可追溯链接，校验状态 `current` / `stale` / `missing` 由 checker 派生而非手写。
+
+扫描路径信任边界（fail-closed）：扫描 `docs/spec` 树前，`docs/spec` 目录自身必须解析真实路径并位于仓库根内；遍历中遇到的每个目录和符号链接在进入或读取前同样必须解析真实路径并位于仓库根内。解析到仓库根外或无法解析（含断链）的符号链接——无论文件或目录目标，以及 `docs/spec` 自身解析到仓库根外、断链、无法解析或读取失败——必须以配置或读取错误失败关闭（checker 以 exit 2 非零终止，gate 记录 `spec_anchor_broken` 并按 `hard_block_on_broken` 决定是否阻断：true 时 verdict `fail`，false 时仅 warning），不得静默跳过，也不得读取仓库根外文件。仓库根内的目录符号链接必须在真实路径去重与环检测下遍历；非符号链接条目与指向仓库根内目标的文件符号链接维持既有行为。
+
+锚点路径解析 fail-closed：去掉前导 `./`；拒绝绝对路径、`..` 段与越界 symlink（记为 `missing_file` violation，不读取 root 外文件）。`src/` / `test/` / `script/` 前缀或相对路径实际存在者为 local；local 前缀不存在即 `missing_file`；否则按 basename 在 `src`/`script`/`test` 中找候选，找不到时若锚点文件路径匹配 policy `external_allowlist` 正则则为 external（跳过，不入 `anchors`、不算可解析锚点、不产生 violation、不产生 `current`），不匹配则 `missing_file`。符号解析先在被引文件 / basename 候选的去注释与去字符串文本中做 `\b<symbol>\b` 匹配；未命中时仅沿该文件 import 闭包（递归相对路径 import、`<root>/remappings.txt` 映射与 `lib/` 路径）查找 function / modifier / contract / interface / library / struct / enum / error / event / constant / immutable / 变量声明，禁止全仓或 `test/` 回落；符号找不到或 import 无法解析均记 `missing_symbol`。被引 `*.t.sol` 且符号以 `test` / `invariant` 开头时，必须在被引 `.t.sol` 文件内声明 `function <symbol>`（不回落），否则 `missing_test_symbol`；`.t.sol` 的其他符号按普通锚点处理。
+
+校验输出 `anchors: [{doc, anchor, status}]`（按 doc+anchor 去重，不含 external）、`violations` 与 `checked_anchors`（校验的锚点出现次数，同一锚点重复出现按次计）。anchor 状态：resolved=`current`，未解析但命中 baseline=`stale`，未解析且未命中=`missing`；`missing` anchor 记入 `violations`（`{doc, anchor, reason}`），`stale` 不入 `violations`。未豁免的 `missing` 使检查以非零退出；stale baseline 条目仅打印容忍提示。
+
+baseline 路径优先级为 CLI `--baseline`、policy `orchestration_rules.spec_anchors.baseline`、默认 `script/harness/spec-anchors-baseline.json`。baseline 加载校验 JSON 对象、`version === 2` 与 `unresolved_anchors` 数组，null / 损坏 / 不可读均以退出码 2 失败。格式：`unresolved_anchors` 条目 `{doc, anchor, reason}`，仅记录未解析锚点。`--update-baseline` 写入所有 unresolved anchors；默认拒绝相对旧 baseline 新增 anchor key（列出新增项并以退出码 1 拒绝写入），仅 `--accept-new` 允许新增；删除条目允许。写入后基于新 baseline 重新计算 report 与 summary（`ok` / `violations` / `baseline_used` 必须与写入后一致），仍有残留违规则退出码 1。正常模式未豁免 `missing` 退出码 1。
+
+baseline 属受审配置变更：流程约定 shrink-only，gate verify 额外执行增长守卫——当 changed files 含 policy baseline 路径、`git -C <repo> show HEAD:<baseline>` 旧 baseline 存在且新 baseline 新增 anchor key 时，除非 `SPEC_BASELINE_GROWTH_APPROVED=1`，gate 追加 blocking finding `spec_baseline_growth`（error，置 `verification_failed`）；旧 baseline 不存在时只记 info residual risk 不阻断。
+
+### 4.3 冲突状态机（fail-closed）
+
+- 规范规则与实现不一致 = conformance failure。语义层面的规范-实现冲突或规范不可判定由 main session / `spec-reviewer` / review 发现并 fail-closed 停止当前工作，记录于 main session 的文档轮结论 / 授权证据记录（字段：冲突规范条款、实现证据 `File.sol::<symbol>`、判定出口 (a)/(b)）。gate 自动阻断可机检子集（`spec_ownership_missing`、`spec_anchors.enabled=true` 且 `hard_block_on_broken=true` 时的未豁免 `missing` 锚点、baseline 增长 `spec_baseline_growth` 等），不宣称自动检测语义 mismatch。
+- 合法出口只有两条：(a) 修实现 / 测试，使其符合当前 approved 规范（无需 Decision，但须记录冲突判定）；(b) Decision 记录意图变更 → 修订规范 → `spec-reviewer` 通过 → 同一变更集内改实现（当 Decision 导致实现行为变更时）。纯规范澄清无需实现变更时只修订规范。
+- 不得静默偏向任一侧；不存在「spec 优先」或「src 优先」的自动裁决；必须记录冲突判定并按两条出口之一处理。
+- 代码引用锚点校验失败时对应锚点变为 `stale` / `missing`；在 `spec_anchors.enabled=true` 且 `hard_block_on_broken=true`（当前 policy）时，未豁免 `missing` 锚点在 gate 校验中产生 `spec_anchor_broken` 并置 verdict fail，直到重新绑定锚点或恢复实现；`hard_block_on_broken=false`（非当前 / 不受支持配置）时仅记录 finding 且 `spec_anchors_status=fail`，不置 verdict fail；同文档中的规范性规则不因此失效。
+- 规范自相矛盾或不可判定 → invalid spec 阻断，要求改写为可判定规则；语义变更由 Decision 层拍板。
+- `spec-reviewer` 时序：文档轮实际更新任何 Product Truth 文档时，必须在任何 code writer 之前 dispatch `spec-reviewer`；若文档轮全部结论为 no-update，记录逐项理由后可直接进入后续 writer（不重复 / 不误触发）。`doc_round_required=true` 时必须逐项落账 gate 计算的 `required_spec_docs`（update 或带理由的 no-update）。
+- Decision 载体与批准主体按授权证据协议；`spec-reviewer` 结论留存于 review / handoff 记录。
+
+### 4.4 架构决策记录（ADR）
+
+- Git 追踪与决策驱动：`docs/adr/` 纳入 Git 版本控制（`local_only: false`），随代码历史、CI 与审计共享。仅当决策满足 `docs/adr/README.md` 的三问判据（难以回退、存在真实权衡、半年后不看会踩坑）时编写 ADR；日常配置/正则/surface 调整、bug 修复、可逆重构写在 commit message 中。ADR 属 Decision 层记录，不是 Product Truth 规范，也不是实现证据。
+- 轻量化格式：文件名为 `docs/adr/NNNN-<slug>.md`（不允许重号，允许跳号以便清理过时条目）；包含 H1 标题（`# ...`）与非空 `## Context`、`## Decision`、`## Consequences`；可选状态 `proposed | accepted | rejected | superseded | deprecated`（YAML frontmatter 或 `- Status:`）。
+- 校验与 gate：`script/harness/check-adr.sh` 仅校验命名格式、重号、symlink 越界、H1、必填节与已声明状态。`orchestration_rules.adr.required_paths` 默认为空数组；即便配置路径，gate 对 `adr_required_missing` 仅发射非阻断 `warning` 提醒，永不硬阻断。
+- 单向代码隔离：**ADR 可以引用代码**（文件、路径、合约、脚本、符号），保持决策具体可读；反向禁止依然强制：开源 Solidity 注释、NatSpec、error / revert 字符串不得引用 ADR 编号或 `docs/**` 路径（由 `script/harness/check-code-containment.sh` 机械强制）。
 
 ## 5. 推荐阅读顺序
 

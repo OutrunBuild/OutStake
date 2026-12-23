@@ -6,7 +6,7 @@
 
 ## 1. 文档目的
 
-本文档整理 `OutrunRouter` 与 `OutrunStakingPositionUpgradeable`、`OutrunPSMUpgradeable` 的用户流程：token / native 与 `SY` 的双向兑换、genesis 双路径（PSM 门 / CDP 门）、双门之外的杠杆创世门（`OutrunRouter.sol::leveragedGenesisByPSM`，见「杠杆创世门」节）、组合参与入口（创世+预购双入口，见「组合参与入口（创世+预购）」节）与 preview 语义。本文只记录本地代码和现有测试能直接证明的行为（目标态部分以各模块 spec 为准），并记录 router 与 proxy-backed products 的边界；涉及 mixed-decimals 双段换算与 rounding 的条目均为既定行为，按实现语义直接描述。
+本文档整理 `OutrunRouter` 与 `OutrunStakingPositionUpgradeable`、`OutrunPSMUpgradeable` 的用户流程：token / native 与 `SY` 的双向兑换、genesis 双路径（PSM 门 / CDP 门）、双门之外的杠杆创世门（`OutrunRouter.sol::leveragedGenesisByPSM`，见「杠杆创世门」节）、组合参与入口（创世+预购双入口，见「组合参与入口（创世+预购）」节）与 preview 语义。本文为 OutrunRouter 域规范：规范规则为批准的 Product Truth；带代码锚点的已验证事实声明按 `docs/ARCHITECTURE.md §4.2` 以锚点校验派生状态；未标注的目标态以对应模块 spec 为准。
 
 ## 1.1 Upgradeable readiness
 

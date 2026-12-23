@@ -2,7 +2,7 @@
 
 ## 文档目的
 
-本文档只说明当前 upgradeable 产品真源里与 oracle 和外部 integration 相关的边界。
+本规范规定与 oracle 和外部 integration 相关的边界。
 
 ## 边界
 

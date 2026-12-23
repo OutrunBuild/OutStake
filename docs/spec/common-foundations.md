@@ -2,7 +2,7 @@
 
 ## 目标
 
-本文档只记录当前产品真源里会持续影响上层语义的基础层规则：
+本文档只记录当前规范中会持续影响上层语义的基础层规则：
 
 - `src/libraries/TokenHelper.sol`
 - vendored OpenZeppelin `ReentrancyGuardTransient.sol`（EIP-1153 transient 重入保护，经 `TokenHelper.sol` 继承；外部依赖，上游语义不记为本地保证）
@@ -152,7 +152,7 @@ OFT outbound `_debit` burn 与 inbound `_credit` mint 均不触碰 minter 债务
 - `window == 0` 表示无限额，只存在于未配置/删除态：`setOutboundRateLimit` 拒绝 `window == 0`（revert `InvalidWindowSeconds`），`removeOutboundRateLimit` 删除配置后回到无限额；`removeOutboundRateLimit` 删除的是整条 `RateLimit` 记录（`amountInFlight`/`lastUpdated`/`limit`/`window` 一并清零），因此删除后再 `setOutboundRateLimit` 是从零会计、满额重新开始——与重配置 `setOutboundRateLimit` 的 checkpoint 保留 in-flight（见下条 checkpoint 语义）不同，remove 不可当作“暂停限流但保留会计”；该状态下基座 `OutrunRateLimiterUpgradeable.sol::getAmountCanBeSent` 返回无限额哨兵 `(0, type(uint256).max)`，OFT 层 override（`OutrunOFTUpgradeable.sol::getAmountCanBeSent`）返回 SD 域包络 `(0, uint64.max × decimalConversionRate)`
 - 可观测性与误配区分：`window == 0` 的无限态在 `getAmountCanBeSent` 哨兵上不可区分有意无限与忘记配置，链上通过 `OutrunRateLimiterUpgradeable.sol::isRateLimited(dstEid)` 区分（`window != 0` 即已限流，`false` 即未配置/已删除）；部署与新增 peer、以及 `removeOutboundRateLimit` 后均需以该视图断言每个 live `dstEid` 为 `true`，监控 `OutboundRateLimitRemoved` 与新 `peers` 的无限态并阻断未限流时的 mint/bridge 入口，见 `docs/deployment.md## 跨链限流（OFT Outbound Rate Limit）高危参数校验清单` 清单
 - checkpoint 语义：每次 `setOutboundRateLimit` 先以 0 记账结算当前 in-flight，再写入新限额；若限额被调低，已 in-flight 可瞬态超过新限额——此时可用额度为 0、outbound 暂时全部 revert，随衰减回补自愈
-- `limit == 0` 且 `window > 0` 的永久全阻断态与 `0 < limit < window` 的粒度不足态均由 `InvalidRateLimit` 在配置期拒绝：`OutrunOFTUpgradeable.sol::setOutboundRateLimit` 拒绝 `limit == 0`（revert `InvalidRateLimit`）、`0 < limit < window`（同名 `InvalidRateLimit`）与 `window == 0`（`InvalidWindowSeconds`），两者均不是运行期可达态（配置期 fail-fast）。暂停与限流为两级熔断，`limit==0` 单链冻结已由暂停替代，暂停矩阵见 `docs/spec/position/state-machines.md` §8.4。
+- `limit == 0` 且 `window > 0` 的永久全阻断态与 `0 < limit < window` 的粒度不足态均由 `limit < window` 以 `InvalidRateLimit` 在配置期拒绝：`OutrunOFTUpgradeable.sol::setOutboundRateLimit` 先拒绝 `window == 0`（revert `InvalidWindowSeconds`），再对 `limit < window`（覆盖 `limit == 0` 与 `0 < limit < window`）revert 同名 `InvalidRateLimit`，两者均不是运行期可达态（配置期 fail-fast）。暂停与限流为两级熔断，`limit==0` 单链冻结已由暂停替代，暂停矩阵见 `docs/spec/position/state-machines.md` §8.4。
 - 部署约束：部署脚本对每个远程链强制设置限额与窗口，限额/窗口由 env 显式配置、无生产默认值，任一为 0 即部署 revert；该约束覆盖部署脚本与运行期 `setOutboundRateLimit` 双路径；部署测试断言值为 1_000_000 ether / 1h（测试断言值，非生产默认值）；该设置路径随 uAsset 部署调用（`OutstakeScript.s.sol::_deployUETH` / `_deployUUSD` / `_deployUBNB`）由 `BATCH=uasset` 批次分发启用
 - 配置变更事件可观测性：`setOutboundRateLimit` 成功时同时发出两个事件——`OutrunRateLimiterUpgradeable.sol::_setRateLimits` 发出 `RateLimitsChanged(RateLimitConfig[] rateLimitConfigs)`，`OutrunOFTUpgradeable.sol::setOutboundRateLimit` 发出 `OutboundRateLimitSet(indexed eid, limit, window)`；`removeOutboundRateLimit` 成功时仅由 `OutrunOFTUpgradeable.sol::removeOutboundRateLimit` 发出 `OutboundRateLimitRemoved(indexed eid)`，不发 `RateLimitsChanged`。事件声明位于 `OutrunRateLimiterUpgradeable.sol` 与 `OutrunOFTUpgradeable.sol`
 - 存储布局冻结：`OutrunRateLimiterUpgradeable.sol::RateLimit` 为 `OutrunRateLimiterUpgradeable.sol::OutrunRateLimiterStorage` 中 `rateLimits` 映射的持久化值，存于 ERC-7201 命名空间 `outrun.storage.OutrunRateLimiter`，两槽打包 `slot0 = amountInFlight:uint192|lastUpdated:uint64`、`slot1 = limit:uint192|window:uint64`，字段顺序/宽度/数量冻结，任何重排/增删/缩放将静默错读已持久化状态，见 `OutrunRateLimiterUpgradeable.sol::RateLimit`；`OutrunRateLimiterUpgradeable.sol::RateLimitConfig` 为内存态配置载体（`OutrunOFTUpgradeable.sol::setOutboundRateLimit` 构造、`RateLimitsChanged` 编码），不在该冻结范围内；布局由 `test/upgradeable/OutrunRateLimiterStorageLayout.t.sol` 以原始槽位固化，CI 阻断重排

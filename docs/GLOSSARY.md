@@ -51,7 +51,7 @@
 - **_debit**：OFT 源链侧 burn 本地 token 的函数，且不触碰 minter 债务台账。
 - **_credit**：OFT 目标链侧 mint 本地 token 的函数；且不触碰 minter 债务台账；零地址收款人重映射为 `0xdead`。
 - **L2 Oracle-backed Adapter**：通过外部 oracle 读取 exchangeRate 的 L2 SY adapter，deposit/redeem 严格 1:1，不进行 wrap/unwrap/swap。
-- **Upgradeable Variant**：当前产品真源使用 `Upgradeable` 后缀的 proxy-backed implementation。
+- **Upgradeable Variant**：当前产品实现使用 `Upgradeable` 后缀的 proxy-backed implementation。
 - **ERC1967Proxy**：当前 upgradeable implementation 使用的 proxy 部署壳，部署时携带 initializer calldata 并把 proxy address 作为产品地址。
 - **UUPS**：当前 upgradeable implementation 使用的 upgrade pattern；upgrade authority 位于 implementation 的 `_authorizeUpgrade(address)`，由 owner 控制。
 - **SYBaseUpgradeable**：当前所有 SY adapters 的共享 upgradeable base，统一持有 UUPS authority。

@@ -46,7 +46,7 @@ USR 是 uAsset 的储蓄层：每个 uAsset 族一个 `OutrunUSRVaultUpgradeable
 
 ### yield
 
-当前收益层以 `SYBaseUpgradeable` 为统一抽象。所有 SY adapters 都以 upgradeable variants 作为当前产品真源。
+当前收益层以 `SYBaseUpgradeable` 为统一抽象。所有 SY adapters 都以 upgradeable variants 作为现行实现。
 
 ### router
 
@@ -62,7 +62,7 @@ USR 是 uAsset 的储蓄层：每个 uAsset 族一个 `OutrunUSRVaultUpgradeable
 
 ## 当前实现提醒
 
-- `SY` 现在以 upgradeable variants 为产品真源
+- `SY` 现在以 upgradeable variants 为现行实现
 - `OutrunStakedUSDeSYUpgradeable` 只输出 `sUSDe`
 - router 不承担独立资金池
 - position 层为 v1 收益背书凭证层（genesis-only、面值铸造、0% 利率默认、无清算；锁仓/wrap/keeper/revenuePool/自由借贷/清算面已删除）；规格真源为 `docs/spec/position/` 两文件（accounting.md、state-machines.md）
