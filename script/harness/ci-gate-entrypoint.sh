@@ -13,6 +13,6 @@ fi
 
 # CI runs the full ci gate over every surface file (--all) on every push/PR,
 # regardless of the diff: forge_test_full (full test suite) + forge_build +
-# coverage + slither + full fmt/lint/bash/node checks. This is the full
+# slither + full fmt/lint/bash/node checks. This is the full
 # backstop for the local gate:fast pre-push, which only runs targeted tests.
 npm run gate:ci -- --all

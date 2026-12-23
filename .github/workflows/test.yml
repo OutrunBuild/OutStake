@@ -10,7 +10,8 @@ on:
 jobs:
   check:
     name: Gate CI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
     permissions:
       contents: read
     env:
@@ -121,6 +122,9 @@ jobs:
 
       - name: Run orchestration regression tests
         run: bash script/harness/test-orchestration.sh
+
+      - name: Run forge batch wrapper smoke test
+        run: bash script/harness/test-forge-batch.sh
 
       - name: Run Halmos formal verification
         # Route Halmos's internal forge build through the repo serializer so the

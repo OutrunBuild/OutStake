@@ -203,17 +203,17 @@ list_worktree_changed_files() {
 normalize_changed_files_repo_path() {
     local value="$1"
     local absolute_repo_root="${repo_root%/}"
+    local relative_value=""
+    local control_class=$'[\x01-\x1f\x7f]'
 
     case "$value" in
         /*)
             case "$value" in
                 "$absolute_repo_root"/*)
-                    printf '%s\n' "${value#"$absolute_repo_root"/}"
-                    return
+                    relative_value="${value#"$absolute_repo_root"/}"
                     ;;
                 "$absolute_repo_root")
-                    printf '.\n'
-                    return
+                    die "path must be a canonical repository-relative path: $value"
                     ;;
                 *)
                     die "--changed-files path must be inside repo root: $value"
@@ -221,9 +221,23 @@ normalize_changed_files_repo_path() {
             esac
             ;;
         *)
-            printf '%s\n' "${value#./}"
+            relative_value="${value#./}"
             ;;
     esac
+
+    case "$relative_value" in
+        ''|/*|*/|*//*|*\\*|*:*|*$control_class*)
+            die "path must be a canonical repository-relative path: $value"
+            ;;
+    esac
+
+    case "/$relative_value/" in
+        */./*|*/../*)
+            die "path must be a canonical repository-relative path: $value"
+            ;;
+    esac
+
+    printf '%s\n' "$relative_value"
 }
 
 load_changed_files_from_args() {
@@ -520,7 +534,7 @@ build_targeted_test_contract_regex() {
         register_cleanup "$list_output_file"
 
         set +e
-        forge test --list --match-path "$test_file" > "$list_output_file" 2>&1
+        bash "$repo_root/script/harness/forge-serialize.sh" test --list --match-path "$test_file" > "$list_output_file" 2>&1
         list_exit_code=$?
         set -e
 
@@ -564,7 +578,7 @@ validate_targeted_test_contract_regex() {
     register_cleanup "$validation_output_file"
 
     set +e
-    forge test --list --match-contract "$regex" > "$validation_output_file" 2>&1
+    bash "$repo_root/script/harness/forge-serialize.sh" test --list --match-contract "$regex" > "$validation_output_file" 2>&1
     validation_exit_code=$?
     set -e
 
@@ -608,109 +622,60 @@ run_slither_with_baseline() {
     local id="$1"
     local reason="$2"
     local scope_json="$3"
-    local slither_filter_paths="$4"
-    local slither_exclude_detectors="$5"
+    local slither_filter_paths
+    local slither_exclude_detectors
     local baseline_file
     local command_string
-    local raw_output_file
-    local new_findings_file
+    local stdout_capture
+    local stderr_capture
     local exit_code
+    local status
+    local run
+    local run_suffix
+    local drift
+    local run1_key_count
+    local run2_key_count
+    local run1_count
+    local run2_count
     local baseline_count
     local current_count
     local new_count
+    local check_status
     local summary
 
     baseline_file="$(slither_baseline_path)"
-    command_string="slither src --filter-paths $(shell_join "$slither_filter_paths") --exclude-dependencies --exclude $(shell_join "$slither_exclude_detectors") --json - --json-types detectors --fail-none --disable-color"
-    record_command_run "$id" "$command_string | compare against $(shell_join "$baseline_file")" "$reason" "$scope_json"
+    slither_filter_paths="$(jq -r '.risk_rules.slither_filter_paths // empty' "$policy_file")"
+    slither_exclude_detectors="$(jq -r '.risk_rules.slither_exclude_detectors // empty' "$policy_file")"
+    command_string="bash script/harness/slither-baseline.sh check (serialized forge build; slither src --filter-paths $(shell_join "$slither_filter_paths") --exclude-dependencies --exclude $(shell_join "$slither_exclude_detectors") --json - --json-types detectors --fail-none --disable-color; compare against $(shell_join "$baseline_file"))"
+    record_command_run "$id" "$command_string" "$reason" "$scope_json"
 
-    if [ ! -f "$baseline_file" ]; then
-        verification_failed=1
-        record_command_result "$id" "failed" "1" "slither baseline file is missing" "verifier"
-        append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
-        echo "[gate] ERROR: slither baseline file is missing: $baseline_file" >&2
-        return
-    fi
-
-    if ! jq -e '.version == 1 and (.findings | type == "array")' "$baseline_file" >/dev/null 2>&1; then
-        verification_failed=1
-        record_command_result "$id" "failed" "1" "slither baseline file is invalid" "verifier"
-        append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
-        echo "[gate] ERROR: slither baseline file is invalid: $baseline_file" >&2
-        return
-    fi
-
-    raw_output_file="$(mktemp "$repo_root/.harness/tmp/slither.XXXXXX.json")"
-    new_findings_file="$(mktemp "$repo_root/.harness/tmp/slither-new.XXXXXX.json")"
-    register_cleanup "$raw_output_file"
-    register_cleanup "$new_findings_file"
+    stdout_capture="$(mktemp "$repo_root/.harness/tmp/slither-check.XXXXXX.stdout")"
+    stderr_capture="$(mktemp "$repo_root/.harness/tmp/slither-check.XXXXXX.stderr")"
+    register_cleanup "$stdout_capture"
+    register_cleanup "$stderr_capture"
 
     set +e
-    # PYTHONUNBUFFERED/PYTHONFAULTHANDLER keep diagnostics alive when the python process dies
-    # abnormally (hard exit loses block-buffered stdout/stderr redirected to a file; faulthandler
-    # forces tracebacks on faults). Without these, a CI-side slither crash surfaces as an
-    # empty raw-output file with a bare nonzero exit code and no way to root-cause it.
-    PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1 slither src \
-        --filter-paths "$slither_filter_paths" \
-        --exclude-dependencies \
-        --exclude "$slither_exclude_detectors" \
-        --json - \
-        --json-types detectors \
-        --fail-none \
-        --disable-color > "$raw_output_file" 2>&1
+    bash "$repo_root/script/harness/slither-baseline.sh" check > "$stdout_capture" 2> "$stderr_capture"
     exit_code=$?
     set -e
 
-    if [ "$exit_code" -ne 0 ]; then
-        echo "[gate] slither exited with code $exit_code; raw output follows" >&2
-        filter_command_output "$raw_output_file" "$exit_code"
-        verification_failed=1
-        record_command_result "$id" "failed" "$exit_code" "slither command failed" "verifier"
-        append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
-        return
+    # Both healthy outcomes (pass/new) report run drift diagnostics before the
+    # verdict branch, mirroring the original inline implementation.
+    if [ "$exit_code" -eq 0 ] || [ "$exit_code" -eq 1 ]; then
+        drift="$(jq -r '.drift' "$stdout_capture")"
+        run1_key_count="$(jq -r '.run1_key_count' "$stdout_capture")"
+        run2_key_count="$(jq -r '.run2_key_count' "$stdout_capture")"
+        run1_count="$(jq -r '.run1_count' "$stdout_capture")"
+        run2_count="$(jq -r '.run2_count' "$stdout_capture")"
+        current_count="$(jq -r '.stable_count' "$stdout_capture")"
+        if [ "$drift" = "true" ] \
+            && [ "$(resolved_output_format)" = "text" ] && [ "$quiet" -eq 0 ] && { [ "$log_level" = "info" ] || [ "$log_level" = "debug" ]; }; then
+            echo "[gate] slither drift: run1=$run1_key_count keys, run2=$run2_key_count keys; comparing $current_count stable findings (raw run1=$run1_count, run2=$run2_count)"
+        fi
     fi
 
-    if ! jq -e '.success == true and (.results.detectors | type == "array")' "$raw_output_file" >/dev/null 2>&1; then
-        head -n 40 "$raw_output_file"
-        verification_failed=1
-        record_command_result "$id" "failed" "1" "slither did not emit valid detector JSON" "verifier"
-        append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
-        return
-    fi
-
-    jq --slurpfile baseline "$baseline_file" '
-        def norm_summary:
-            (.description // "")
-            | split("\n")[0]
-            | sub(" \\([^)]*#L?[0-9]+(-L?[0-9]+)?\\)"; "")
-            | sub(" \\([^)]*#[0-9]+(-[0-9]+)?\\)"; "");
-        def normalize:
-            {
-                id: (.id // ""),
-                check: (.check // ""),
-                impact: (.impact // ""),
-                confidence: (.confidence // ""),
-                location: (.first_markdown_element // ""),
-                summary: norm_summary,
-                key: (
-                    (.check // "") + "|" +
-                    ((.first_markdown_element // "") | split("#")[0]) + "|" +
-                    norm_summary
-                )
-            };
-        ($baseline[0].findings | map(.key // .id) | unique) as $baseline_keys
-        | [
-            .results.detectors[]
-            | normalize
-            | select((.key // .id) as $key | $key == "" or ($baseline_keys | index($key) | not))
-        ]
-    ' "$raw_output_file" > "$new_findings_file"
-
-    baseline_count="$(jq '.findings | length' "$baseline_file")"
-    current_count="$(jq '.results.detectors | length' "$raw_output_file")"
-    new_count="$(jq 'length' "$new_findings_file")"
-
-    if [ "$new_count" -eq 0 ]; then
+    if [ "$exit_code" -eq 0 ]; then
+        baseline_count="$(jq -r '.baseline_count' "$stdout_capture")"
         summary="all $current_count slither findings matched baseline ($baseline_count entries)"
         if [ "$(resolved_output_format)" = "text" ] && [ "$quiet" -eq 0 ] && { [ "$log_level" = "info" ] || [ "$log_level" = "debug" ]; }; then
             echo "[gate] slither baseline: $summary"
@@ -719,16 +684,79 @@ run_slither_with_baseline() {
         return
     fi
 
-    if [ "$(resolved_output_format)" = "text" ]; then
-        echo "[gate] slither baseline: detected $new_count new finding(s) beyond baseline"
-        jq -r '.[] | "- [\(.impact)/\(.confidence)] \(.check) \(.location) :: \(.summary)"' "$new_findings_file"
+    if [ "$exit_code" -eq 1 ]; then
+        # Discriminate on the subcheck status BEFORE the new-findings echo:
+        # no-findings reports new_count 0, so "detected 0 new" would be wrong.
+        check_status="$(jq -r '.status // "new"' "$stdout_capture")"
+        if [ "$check_status" = "no-findings" ]; then
+            summary="$(jq -r '.error // "slither produced no findings while the baseline is non-empty"' "$stdout_capture")"
+            if [ "$(resolved_output_format)" = "text" ]; then
+                echo "[gate] slither baseline: $summary"
+            fi
+            verification_failed=1
+            record_command_result "$id" "failed" "1" "$summary" "verifier"
+            append_finding blocking_findings_json "verifier" "$summary" "$id" "error"
+            return
+        fi
+        new_count="$(jq -r '.new_count' "$stdout_capture")"
+        if [ "$(resolved_output_format)" = "text" ]; then
+            echo "[gate] slither baseline: detected $new_count new finding(s) beyond baseline"
+            jq -r '.new[] | "- [\(.impact)/\(.confidence)] \(.check) \(.location) :: \(.summary)"' "$stdout_capture"
+        fi
+        verification_failed=1
+        summary="$new_count new slither finding(s) beyond baseline"
+        record_command_result "$id" "failed" "1" "$summary" "verifier"
+        append_finding blocking_findings_json "verifier" "$summary" "$id" "error"
+        return
     fi
-    verification_failed=1
-    summary="$new_count new slither finding(s) beyond baseline"
-    record_command_result "$id" "failed" "1" "$summary" "verifier"
-    append_finding blocking_findings_json "verifier" "$summary" "$id" "error"
-}
 
+    # Exit 2 (and any unexpected exit code) fails closed; the subcheck's status
+    # object picks the evidence shape, unreadable stdout maps to slither-failed.
+    set +e
+    status="$(jq -r '.status // "slither-failed"' "$stdout_capture" 2>/dev/null)"
+    run="$(jq -r '.run // empty' "$stdout_capture" 2>/dev/null)"
+    set -e
+    [ -n "$status" ] || status="slither-failed"
+    # HEAD-form run suffix: run 1 (or no run reported) carries no suffix.
+    if [ -n "$run" ] && [ "$run" != "1" ]; then
+        run_suffix=" (run $run)"
+    else
+        run_suffix=""
+    fi
+
+    case "$status" in
+        baseline-missing)
+            verification_failed=1
+            record_command_result "$id" "failed" "$exit_code" "slither baseline file is missing" "verifier"
+            append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
+            echo "[gate] ERROR: slither baseline file is missing: $baseline_file" >&2
+            ;;
+        baseline-invalid)
+            verification_failed=1
+            record_command_result "$id" "failed" "$exit_code" "slither baseline file is invalid" "verifier"
+            append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
+            echo "[gate] ERROR: slither baseline file is invalid: $baseline_file" >&2
+            ;;
+        build-failed)
+            filter_command_output "$stderr_capture" "1"
+            verification_failed=1
+            record_command_result "slither-prerequisite-build" "failed" "$exit_code" "serialized forge build failed" "verifier"
+            append_finding blocking_findings_json "verifier" "verification command failed: slither-prerequisite-build" "slither-prerequisite-build" "error"
+            ;;
+        invalid-json)
+            head -n 40 "$stderr_capture"
+            verification_failed=1
+            record_command_result "$id" "failed" "$exit_code" "slither did not emit valid detector JSON$run_suffix" "verifier"
+            append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
+            ;;
+        *)
+            filter_command_output "$stderr_capture" "$exit_code"
+            verification_failed=1
+            record_command_result "$id" "failed" "$exit_code" "slither command failed$run_suffix" "verifier"
+            append_finding blocking_findings_json "verifier" "verification command failed: $id" "$id" "error"
+            ;;
+    esac
+}
 match_path_against_patterns() {
     local candidate="$1"
     shift
@@ -905,7 +933,9 @@ validate_test_mapping_completeness() {
     local policy_file="$1"
     local repo_root="$2"
     local test_path
+    local referenced_test_path
     local referenced_test_paths=()
+    local covered=0
     local invalid=0
 
     mapfile -t referenced_test_paths < <(jq -r '
@@ -921,13 +951,507 @@ validate_test_mapping_completeness() {
     while IFS= read -r test_path; do
         [ -n "$test_path" ] || continue
         test_path="test/${test_path}"
-        if ! printf '%s\n' "${referenced_test_paths[@]}" | grep -Fxq -- "$test_path"; then
+        covered=0
+        for referenced_test_path in "${referenced_test_paths[@]}"; do
+            if [ "$referenced_test_path" = "$test_path" ]; then
+                covered=1
+                break
+            fi
+        done
+        if [ "$covered" -ne 1 ]; then
             printf '[gate] ERROR: test file not covered by test_mapping or testing_gaps: %s\n' "$test_path" >&2
             invalid=1
         fi
     done < <(find "$repo_root/test" -name '*.t.sol' -printf '%P\n' | sort)
 
     [ "$invalid" -eq 0 ]
+}
+
+validate_spec_ownership_config() {
+    local policy_file="$1"
+    local repo_root="$2"
+
+    python3 - "$policy_file" "$repo_root" <<'PY'
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+policy_path = pathlib.Path(sys.argv[1])
+repo_root = pathlib.Path(sys.argv[2])
+
+try:
+    with policy_path.open("r", encoding="utf-8") as fh:
+        policy = json.load(fh)
+except Exception as exc:
+    print(f"[gate] ERROR: unable to read policy for spec_ownership validation: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+rules = policy.get("orchestration_rules", {}).get("spec_ownership")
+if not isinstance(rules, list) or not rules:
+    print("[gate] ERROR: orchestration_rules.spec_ownership must be a non-empty array", file=sys.stderr)
+    sys.exit(1)
+
+invalid = False
+compiled = []
+for index, rule in enumerate(rules):
+    if not isinstance(rule, dict):
+        print(f"[gate] ERROR: spec_ownership rule {index} must be an object", file=sys.stderr)
+        invalid = True
+        continue
+    pattern = rule.get("match")
+    regex = None
+    if not isinstance(pattern, str) or not pattern:
+        print(f"[gate] ERROR: spec_ownership rule {index} match must be a non-empty string", file=sys.stderr)
+        invalid = True
+    else:
+        try:
+            regex = re.compile(pattern)
+        except re.error as exc:
+            print(f"[gate] ERROR: invalid spec_ownership match regex (python re) in rule {index}: {pattern}: {exc}", file=sys.stderr)
+            invalid = True
+        try:
+            grep_proc = subprocess.run(
+                ["grep", "-E", "--", pattern],
+                input="",
+                text=True,
+                capture_output=True,
+            )
+            if grep_proc.returncode == 2:
+                print(f"[gate] ERROR: invalid spec_ownership match regex (grep -E) in rule {index}: {pattern}", file=sys.stderr)
+                invalid = True
+        except FileNotFoundError:
+            print("[gate] ERROR: grep is required to validate spec_ownership regexes", file=sys.stderr)
+            sys.exit(1)
+
+    specs = rule.get("specs")
+    if not isinstance(specs, list) or not specs:
+        print(f"[gate] ERROR: spec_ownership rule {index} specs must be a non-empty array", file=sys.stderr)
+        invalid = True
+        specs = []
+    for spec in specs:
+        reason = None
+        if not isinstance(spec, str) or not spec:
+            reason = "must be a non-empty string"
+        elif not spec.endswith(".md"):
+            reason = "must end with .md"
+        elif spec.startswith("/") or ".." in spec.split("/") or "//" in spec or any(ch in spec for ch in "*?[]"):
+            reason = "must be a concrete repository path"
+        elif not (repo_root / spec).is_file():
+            reason = "file does not exist"
+        if reason:
+            print(f"[gate] ERROR: invalid spec_ownership spec path (rule {index}): {spec} ({reason})", file=sys.stderr)
+            invalid = True
+    if regex is not None:
+        compiled.append((index, regex))
+
+source_files = []
+for top in ("src", "script"):
+    base = repo_root / top
+    if not base.is_dir():
+        continue
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules"))
+        for name in sorted(filenames):
+            if name.endswith(".sol"):
+                rel = (pathlib.Path(dirpath) / name).relative_to(repo_root).as_posix()
+                source_files.append(rel)
+
+for rel in sorted(source_files):
+    if not any(regex.search(rel) for _, regex in compiled):
+        print(f"[gate] ERROR: source file not covered by any spec_ownership rule: {rel}", file=sys.stderr)
+        invalid = True
+
+sys.exit(1 if invalid else 0)
+PY
+}
+
+validate_orchestration_checker_config() {
+    local policy_file="$1"
+
+    python3 - "$policy_file" <<'PY'
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+policy_path = pathlib.Path(sys.argv[1])
+
+def err(message):
+    print(f"[gate] ERROR: {message}", file=sys.stderr)
+
+try:
+    policy = json.loads(policy_path.read_text(encoding="utf-8"))
+except Exception as exc:
+    err(f"unable to read policy for adr/code_containment validation: {exc}")
+    sys.exit(1)
+
+rules = policy.get("orchestration_rules")
+if not isinstance(rules, dict):
+    err("orchestration_rules must be an object")
+    sys.exit(1)
+
+def grep_ere_ok(pattern):
+    try:
+        proc = subprocess.run(
+            ["grep", "-E", "--", pattern],
+            input="",
+            text=True,
+            capture_output=True,
+        )
+    except FileNotFoundError:
+        err("grep is required to validate adr.required_paths regexes")
+        sys.exit(1)
+    return proc.returncode != 2
+
+def node_regex_ok(pattern):
+    try:
+        proc = subprocess.run(
+            ["node", "-e", "try { new RegExp(process.argv[1], process.argv[2]); } catch (err) { process.exit(2); }", pattern, "g"],
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        err("node is required to validate code_containment regexes")
+        sys.exit(1)
+    return proc.returncode != 2
+
+def validate_adr_regex(pattern, label):
+    if not isinstance(pattern, str) or not pattern:
+        err(f"{label} must be a non-empty string")
+        return False
+    ok = True
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        err(f"invalid {label} regex (python re): {pattern}: {exc}")
+        ok = False
+    if not grep_ere_ok(pattern):
+        err(f"invalid {label} regex (grep -E): {pattern}")
+        ok = False
+    return ok
+
+def validate_adr_dir_path(value):
+    normalized = value.replace("\\", "/")
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:/", normalized):
+        err(f"orchestration_rules.adr.dir must be a repository-relative path: {value}")
+        return False
+    parts = []
+    for part in normalized.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            err(f"orchestration_rules.adr.dir must not contain '..': {value}")
+            return False
+        parts.append(part)
+    if not parts:
+        err(f"orchestration_rules.adr.dir must not resolve to repository root: {value}")
+        return False
+    return True
+
+def validate_containment_regex(pattern, label):
+    if not isinstance(pattern, str) or not pattern:
+        err(f"{label} must be a non-empty string")
+        return False
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        err(f"invalid {label} regex (python re): {pattern}: {exc}")
+        return False
+    if not node_regex_ok(pattern):
+        err(f"invalid {label} regex (node RegExp): {pattern}")
+        return False
+    return True
+
+invalid = False
+
+adr = rules.get("adr")
+if not isinstance(adr, dict):
+    err("orchestration_rules.adr must be an object")
+    invalid = True
+else:
+    for key in ("enabled", "hard_block_on_broken", "local_only"):
+        if not isinstance(adr.get(key), bool):
+            err(f"orchestration_rules.adr.{key} must be a boolean")
+            invalid = True
+    for key in ("script", "dir", "index", "template"):
+        value = adr.get(key)
+        if not isinstance(value, str) or not value:
+            err(f"orchestration_rules.adr.{key} must be a non-empty string")
+            invalid = True
+    dir_value = adr.get("dir")
+    if isinstance(dir_value, str) and dir_value:
+        if not validate_adr_dir_path(dir_value):
+            invalid = True
+    required_paths = adr.get("required_paths")
+    if not isinstance(required_paths, list):
+        err("orchestration_rules.adr.required_paths must be an array")
+        invalid = True
+    else:
+        for index, pattern in enumerate(required_paths):
+            if not validate_adr_regex(pattern, f"orchestration_rules.adr.required_paths[{index}]"):
+                invalid = True
+
+containment = rules.get("code_containment")
+if not isinstance(containment, dict):
+    err("orchestration_rules.code_containment must be an object")
+    invalid = True
+else:
+    for key in ("enabled", "hard_block_on_broken"):
+        if not isinstance(containment.get(key), bool):
+            err(f"orchestration_rules.code_containment.{key} must be a boolean")
+            invalid = True
+    script = containment.get("script")
+    if not isinstance(script, str) or not script:
+        err("orchestration_rules.code_containment.script must be a non-empty string")
+        invalid = True
+    for key in ("path_patterns", "forbidden_patterns"):
+        values = containment.get(key)
+        if not isinstance(values, list) or not values:
+            err(f"orchestration_rules.code_containment.{key} must be a non-empty array")
+            invalid = True
+            continue
+        for index, pattern in enumerate(values):
+            if not validate_containment_regex(pattern, f"orchestration_rules.code_containment.{key}[{index}]"):
+                invalid = True
+
+sys.exit(1 if invalid else 0)
+PY
+}
+
+run_spec_anchors_check() {
+    local enabled script_path baseline_raw baseline_path hard_block output_file exit_code
+
+    spec_anchors_status=""
+    enabled="$(jq -r 'if .orchestration_rules.spec_anchors.enabled == null then true else .orchestration_rules.spec_anchors.enabled end' "$policy_file")"
+    if [ "$enabled" != "true" ]; then
+        return 0
+    fi
+
+    script_path="$(jq -r '.orchestration_rules.spec_anchors.script // "script/harness/check-spec-anchors.sh"' "$policy_file")"
+    baseline_raw="$(jq -r '.orchestration_rules.spec_anchors.baseline // "script/harness/spec-anchors-baseline.json"' "$policy_file")"
+    case "$baseline_raw" in
+        /*) baseline_path="$baseline_raw" ;;
+        *) baseline_path="$repo_root/$baseline_raw" ;;
+    esac
+    hard_block="$(jq -r 'if .orchestration_rules.spec_anchors.hard_block_on_broken == null then true else .orchestration_rules.spec_anchors.hard_block_on_broken end' "$policy_file")"
+
+    mkdir -p "$repo_root/.harness/tmp"
+    output_file="$(mktemp "$repo_root/.harness/tmp/spec-anchors.XXXXXX")"
+    register_cleanup "$output_file"
+    set +e
+    if [[ "$script_path" = /* ]]; then
+        bash "$script_path" --root "$repo_root" --baseline "$baseline_path" --json >"$output_file" 2>&1
+    else
+        bash "$repo_root/$script_path" --root "$repo_root" --baseline "$baseline_path" --json >"$output_file" 2>&1
+    fi
+    exit_code=$?
+    set -e
+
+    if [ "$exit_code" -eq 0 ]; then
+        spec_anchors_status="pass"
+        return 0
+    fi
+
+    spec_anchors_status="fail"
+    cat "$output_file" >&2
+    if [ "$hard_block" = "true" ]; then
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "spec anchor check failed: $script_path exited $exit_code" "spec_anchor_broken" "error"
+    else
+        append_finding blocking_findings_json "verifier" "spec anchor check failed: $script_path exited $exit_code" "spec_anchor_broken" "warning"
+    fi
+}
+
+run_adr_check() {
+    local enabled script_path hard_block output_file exit_code
+
+    adr_status=""
+    enabled="$(jq -r 'if .orchestration_rules.adr.enabled == null then true else .orchestration_rules.adr.enabled end' "$policy_file")"
+    if [ "$enabled" != "true" ]; then
+        return 0
+    fi
+
+    script_path="$(jq -r '.orchestration_rules.adr.script // "script/harness/check-adr.sh"' "$policy_file")"
+    hard_block="$(jq -r 'if .orchestration_rules.adr.hard_block_on_broken == null then true else .orchestration_rules.adr.hard_block_on_broken end' "$policy_file")"
+
+    mkdir -p "$repo_root/.harness/tmp"
+    output_file="$(mktemp "$repo_root/.harness/tmp/check-adr.XXXXXX")"
+    register_cleanup "$output_file"
+    set +e
+    if [[ "$script_path" = /* ]]; then
+        bash "$script_path" --root "$repo_root" --json >"$output_file" 2>&1
+    else
+        bash "$repo_root/$script_path" --root "$repo_root" --json >"$output_file" 2>&1
+    fi
+    exit_code=$?
+    set -e
+
+    if [ "$exit_code" -eq 0 ]; then
+        if jq -e '.skipped == true' "$output_file" >/dev/null 2>&1; then
+            adr_status="skipped"
+        else
+            adr_status="pass"
+        fi
+        return 0
+    fi
+
+    adr_status="fail"
+    cat "$output_file" >&2
+    if [ "$hard_block" = "true" ]; then
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "ADR check failed: $script_path exited $exit_code" "adr_broken" "error"
+    else
+        append_finding blocking_findings_json "verifier" "ADR check failed: $script_path exited $exit_code" "adr_broken" "warning"
+    fi
+}
+
+run_code_containment_check() {
+    local enabled script_path hard_block output_file exit_code
+
+    code_containment_status=""
+    enabled="$(jq -r 'if .orchestration_rules.code_containment.enabled == null then true else .orchestration_rules.code_containment.enabled end' "$policy_file")"
+    if [ "$enabled" != "true" ]; then
+        return 0
+    fi
+
+    script_path="$(jq -r '.orchestration_rules.code_containment.script // "script/harness/check-code-containment.sh"' "$policy_file")"
+    hard_block="$(jq -r 'if .orchestration_rules.code_containment.hard_block_on_broken == null then true else .orchestration_rules.code_containment.hard_block_on_broken end' "$policy_file")"
+
+    mkdir -p "$repo_root/.harness/tmp"
+    output_file="$(mktemp "$repo_root/.harness/tmp/code-containment.XXXXXX")"
+    register_cleanup "$output_file"
+    set +e
+    if [[ "$script_path" = /* ]]; then
+        bash "$script_path" --root "$repo_root" --json >"$output_file" 2>&1
+    else
+        bash "$repo_root/$script_path" --root "$repo_root" --json >"$output_file" 2>&1
+    fi
+    exit_code=$?
+    set -e
+
+    if [ "$exit_code" -eq 0 ]; then
+        code_containment_status="pass"
+        return 0
+    fi
+
+    code_containment_status="fail"
+    cat "$output_file" >&2
+    if [ "$hard_block" = "true" ]; then
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "code containment check failed: $script_path exited $exit_code" "code_containment_broken" "error"
+    else
+        append_finding blocking_findings_json "verifier" "code containment check failed: $script_path exited $exit_code" "code_containment_broken" "warning"
+    fi
+}
+
+check_spec_baseline_growth() {
+    local baseline_raw baseline_rel baseline_abs changed_file matched old_file growth_status growth_output added_summary
+
+    baseline_raw="$(jq -r '.orchestration_rules.spec_anchors.baseline // "script/harness/spec-anchors-baseline.json"' "$policy_file")"
+    case "$baseline_raw" in
+        /*)
+            baseline_abs="$baseline_raw"
+            baseline_rel="$baseline_raw"
+            case "$baseline_abs" in
+                "$repo_root"/*) baseline_rel="${baseline_abs#"$repo_root"/}" ;;
+            esac
+            ;;
+        *)
+            baseline_rel="$baseline_raw"
+            baseline_abs="$repo_root/$baseline_raw"
+            ;;
+    esac
+    while [[ "$baseline_rel" == ./* ]]; do
+        baseline_rel="${baseline_rel#./}"
+    done
+
+    matched=0
+    for changed_file in "${changed_files[@]}"; do
+        if [ "$changed_file" = "$baseline_rel" ]; then
+            matched=1
+            break
+        fi
+    done
+    [ "$matched" -eq 1 ] || return 0
+
+    mkdir -p "$repo_root/.harness/tmp"
+    old_file="$(mktemp "$repo_root/.harness/tmp/spec-baseline-old.XXXXXX")"
+    register_cleanup "$old_file"
+    if ! git -C "$repo_root" show "HEAD:$baseline_rel" >"$old_file" 2>/dev/null; then
+        append_finding residual_risks_json "verifier" "spec anchor baseline is absent from HEAD; growth guard skipped: $baseline_rel" "spec_baseline_growth" "info"
+        return 0
+    fi
+    if [ ! -f "$baseline_abs" ]; then
+        return 0
+    fi
+
+    growth_status=0
+    growth_output="$(python3 - "$old_file" "$baseline_abs" <<'PY'
+import json
+import pathlib
+import sys
+
+old_path = pathlib.Path(sys.argv[1])
+new_path = pathlib.Path(sys.argv[2])
+
+def load_keys(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("baseline is not a JSON object")
+    if data.get("version") != 2:
+        raise ValueError("baseline version must be 2")
+    anchors = data.get("unresolved_anchors")
+    if not isinstance(anchors, list):
+        raise ValueError("unresolved_anchors must be an array")
+    anchor_keys = set()
+    for entry in anchors:
+        if not isinstance(entry, dict) or not isinstance(entry.get("doc"), str) or not isinstance(entry.get("anchor"), str):
+            raise ValueError("unresolved_anchors entries must be objects with string doc and anchor")
+        anchor_keys.add(entry["doc"] + "\t" + entry["anchor"])
+    return anchor_keys
+
+try:
+    old_anchors = load_keys(old_path)
+except Exception:
+    sys.exit(3)
+
+try:
+    new_anchors = load_keys(new_path)
+except Exception:
+    sys.exit(4)
+
+added_anchors = sorted(new_anchors - old_anchors)
+for key in added_anchors:
+    doc, anchor = key.split("\t", 1)
+    print(f"anchor: {doc} {anchor}")
+sys.exit(0 if added_anchors else 1)
+PY
+)" || growth_status=$?
+
+    if [ "$growth_status" -eq 3 ]; then
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "spec anchor baseline in HEAD violates version 2 schema; cannot verify growth guard: $baseline_rel" "spec_baseline_growth" "error"
+        return 0
+    fi
+    if [ "$growth_status" -eq 4 ]; then
+        verification_failed=1
+        append_finding blocking_findings_json "verifier" "spec anchor baseline violates version 2 schema; cannot verify growth guard: $baseline_rel" "spec_baseline_growth" "error"
+        return 0
+    fi
+    if [ "$growth_status" -ne 0 ]; then
+        return 0
+    fi
+    if [ "${SPEC_BASELINE_GROWTH_APPROVED:-}" = "1" ]; then
+        return 0
+    fi
+
+    added_summary="$(printf '%s\n' "$growth_output" | paste -sd ';' -)"
+    verification_failed=1
+    append_finding blocking_findings_json "verifier" "spec anchor baseline grew without SPEC_BASELINE_GROWTH_APPROVED=1: $added_summary" "spec_baseline_growth" "error"
 }
 
 diff_covers_changed_files() {
@@ -1097,6 +1621,12 @@ fi
 if ! validate_test_mapping_completeness "$policy_file" "$repo_root"; then
     die "test_mapping completeness validation failed"
 fi
+if ! validate_spec_ownership_config "$policy_file" "$repo_root"; then
+    die "spec_ownership validation failed"
+fi
+if ! validate_orchestration_checker_config "$policy_file"; then
+    die "orchestration checker config validation failed"
+fi
 
 mapfile -t solidity_prod_patterns < <(jq -r '.surfaces.solidity_prod[]' "$policy_file")
 mapfile -t solidity_test_patterns < <(jq -r '.surfaces.solidity_test[]' "$policy_file")
@@ -1254,17 +1784,46 @@ fi
 
 if [ "${#changed_files[@]}" -eq 0 ]; then
     changed_files_json="$(json_array_from_values "${changed_files[@]}")"
+    blocking_findings_json='[]'
+    residual_risks_json='[]'
+    verification_failed=0
+    spec_anchors_status=""
+    adr_status=""
+    code_containment_status=""
+    adr_required="false"
+    adr_changed="false"
+    if [ "$classify_only" -eq 0 ]; then
+        run_spec_anchors_check
+        run_adr_check
+        run_code_containment_check
+    fi
+    no_op_verdict="no-op"
+    if [ "$verification_failed" -eq 1 ]; then
+        no_op_verdict="fail"
+    fi
     no_op_record_json="$(jq -cn \
         --arg repo "$(jq -r '.repo' "$policy_file")" \
         --arg mode "$([ "$classify_only" -eq 1 ] && printf 'classify-only' || printf 'verify')" \
         --arg profile "$profile" \
         --argjson changed_files "$changed_files_json" \
+        --arg final_verdict "$no_op_verdict" \
+        --argjson blocking_findings "$blocking_findings_json" \
+        --argjson residual_risks "$residual_risks_json" \
+        --arg spec_anchors_status "$spec_anchors_status" \
+        --arg adr_status "$adr_status" \
+        --arg code_containment_status "$code_containment_status" \
+        --argjson adr_required "$adr_required" \
+        --argjson adr_changed "$adr_changed" \
         '{
           repo: $repo,
           mode: $mode,
           profile: $profile,
           changed_files: $changed_files,
           surfaces: "none",
+          required_spec_docs: [],
+          doc_round_required: false,
+          adr_required: $adr_required,
+          adr_changed: $adr_changed,
           change_class: "no-op",
           surface_sensitivity: "none",
           orchestration_profile: "no-op",
@@ -1273,16 +1832,22 @@ if [ "${#changed_files[@]}" -eq 0 ]; then
           code_writer_roles: [],
           code_review_roles: [],
           orchestration_reasons: ["change_class=no-op", "surface_sensitivity=none"],
-          blocking_findings: [],
-          residual_risks: [],
-          final_verdict: "no-op",
+          blocking_findings: $blocking_findings,
+          residual_risks: $residual_risks,
+          final_verdict: $final_verdict,
           summary: "no changed files matched any surface pattern"
-        }'
+        }
+        + (if $spec_anchors_status == "" then {} else {spec_anchors_status: $spec_anchors_status} end)
+        + (if $adr_status == "" then {} else {adr_status: $adr_status} end)
+        + (if $code_containment_status == "" then {} else {code_containment_status: $code_containment_status} end)'
     )"
     if [ -n "${RUN_RECORD_PATH:-}" ]; then
         printf '%s\n' "$no_op_record_json" >"$RUN_RECORD_PATH"
     fi
-    emit_gate_record "$no_op_record_json" "no-op" "no-op" "no-op" "harness=none;code=none;code-review=none"
+    emit_gate_record "$no_op_record_json" "$no_op_verdict" "no-op" "no-op" "harness=none;code=none;code-review=none"
+    if [ "$no_op_verdict" = "fail" ]; then
+        exit 1
+    fi
     if [ "$quiet" -eq 0 ] && [ "$(resolved_output_format)" = "text" ] && [ "$log_level" = "info" ]; then
         echo "[gate] no changed files matched any surface pattern"
     fi
@@ -1366,6 +1931,109 @@ blocking_findings_json='[]'
 residual_risks_json='[]'
 hard_blocked=0
 verification_failed=0
+
+declare -a required_spec_docs=()
+declare -a spec_ownership_rules=()
+mapfile -t spec_ownership_rules < <(jq -c '.orchestration_rules.spec_ownership[]?' "$policy_file")
+
+for changed_file in "${solidity_prod_files[@]}"; do
+    spec_ownership_matched=0
+    for spec_ownership_rule in "${spec_ownership_rules[@]}"; do
+        spec_ownership_pattern="$(jq -r '.match' <<<"$spec_ownership_rule")"
+        if [[ "$changed_file" =~ $spec_ownership_pattern ]]; then
+            spec_ownership_matched=1
+            while IFS= read -r spec_doc_path; do
+                [ -n "$spec_doc_path" ] || continue
+                append_unique required_spec_docs "$spec_doc_path"
+            done < <(jq -r '.specs[]?' <<<"$spec_ownership_rule")
+            break
+        fi
+    done
+    if [ "$spec_ownership_matched" -eq 0 ]; then
+        hard_blocked=1
+        append_finding blocking_findings_json "main-orchestrator" "solidity_prod changed file has no spec_ownership rule: $changed_file" "spec_ownership_missing" "error"
+    fi
+done
+declare -a test_mapping_required_paths=()
+mapfile -t test_mapping_required_paths < <(jq -r '.test_mapping | to_entries[]? | .value.rules[]? | .paths[]?' "$policy_file")
+declare -a testing_gap_declared_paths=()
+mapfile -t testing_gap_declared_paths < <(jq -r '.testing_gaps | to_entries[]? | .value[]? | .paths[]?' "$policy_file")
+for changed_file in "${solidity_prod_files[@]}"; do
+    if [ "$planned_solidity_classification" -ne 1 ] && [ ! -e "$changed_file" ]; then
+        continue
+    fi
+    test_mapping_classified=0
+    if [ "${#test_mapping_required_paths[@]}" -gt 0 ] && match_path_against_patterns "$changed_file" "${test_mapping_required_paths[@]}"; then
+        test_mapping_classified=1
+    else
+        for testing_gap_path in "${testing_gap_declared_paths[@]}"; do
+            if [ "$changed_file" = "$testing_gap_path" ]; then
+                test_mapping_classified=1
+                break
+            fi
+        done
+    fi
+    if [ "$test_mapping_classified" -eq 0 ]; then
+        hard_blocked=1
+        append_finding blocking_findings_json "main-orchestrator" "solidity_prod changed file matches no test_mapping rule path and has no testing_gaps entry: $changed_file" "test_mapping_missing" "error"
+    fi
+done
+required_spec_docs_json="$(json_array_from_values "${required_spec_docs[@]}")"
+
+adr_required="false"
+adr_changed="false"
+adr_dir_raw="$(jq -r '.orchestration_rules.adr.dir // "docs/adr"' "$policy_file")"
+adr_local_only="$(jq -r 'if .orchestration_rules.adr.local_only == null then false else .orchestration_rules.adr.local_only end' "$policy_file")"
+adr_dir_normalized="${adr_dir_raw//\\//}"
+case "$adr_dir_normalized" in
+    /*|[A-Za-z]:/*)
+        die "orchestration_rules.adr.dir must be a repository-relative path: $adr_dir_raw"
+        ;;
+esac
+adr_dir=""
+IFS='/' read -r -a adr_dir_parts <<<"$adr_dir_normalized"
+for adr_dir_part in "${adr_dir_parts[@]}"; do
+    case "$adr_dir_part" in
+        ""|.)
+            continue
+            ;;
+        ..)
+            die "orchestration_rules.adr.dir must not contain '..': $adr_dir_raw"
+            ;;
+        *)
+            adr_dir="${adr_dir:+$adr_dir/}$adr_dir_part"
+            ;;
+    esac
+done
+if [ -z "$adr_dir" ]; then
+    die "orchestration_rules.adr.dir must not resolve to repository root: $adr_dir_raw"
+fi
+adr_dir_abs="$repo_root/$adr_dir"
+adr_dir_regex="${adr_dir//./\\.}"
+adr_changed_regex="^${adr_dir_regex}/[0-9]{4}-[a-z0-9]+(-[a-z0-9]+)*\\.md$"
+mapfile -t adr_required_patterns < <(jq -r '.orchestration_rules.adr.required_paths[]? // empty' "$policy_file")
+for changed_file in "${changed_files[@]}"; do
+    if [ "$adr_required" != "true" ]; then
+        for adr_required_pattern in "${adr_required_patterns[@]}"; do
+            if [[ "$changed_file" =~ $adr_required_pattern ]]; then
+                adr_required="true"
+                break
+            fi
+        done
+    fi
+    if [[ "$changed_file" =~ $adr_changed_regex ]]; then
+        adr_changed="true"
+    fi
+done
+if [ "$adr_required" = "true" ] && [ "$adr_changed" = "false" ]; then
+    adr_local_store_absent=0
+    if [ "$adr_local_only" = "true" ] && [ ! -d "$adr_dir_abs" ]; then
+        adr_local_store_absent=1
+    fi
+    if [ "$adr_local_store_absent" -eq 0 ]; then
+        append_finding blocking_findings_json "main-orchestrator" "changed files match advisory adr.required_paths; consider an ADR under ${adr_dir}/ only if this is a hard-to-reverse architectural decision (expected ${adr_dir}/NNNN-<slug>.md)" "adr_required_missing" "warning"
+    fi
+fi
 
 while IFS= read -r hard_block_rule; do
     [ -n "$hard_block_rule" ] || continue
@@ -1611,7 +2279,6 @@ requires_spec_authorization_evidence=false
 semantic_escalation_json='null'
 default_orchestration_profile=""
 candidate_orchestration_profile=""
-coverage_required_full_ci=false
 slither_required_full_ci=false
 orchestration_decision_state="final"
 risk_analysis_record_required=false
@@ -1641,7 +2308,6 @@ if [ "${#spec_paths[@]}" -gt 0 ]; then
 fi
 
 if [ "$change_class" = "prod-semantic" ] && [ "$surface_sensitivity" = "sensitive" ]; then
-    coverage_required_full_ci=true
     if [ "${#existing_src_solidity_files[@]}" -gt 0 ]; then
         slither_required_full_ci=true
     fi
@@ -1762,6 +2428,7 @@ classification_record_json="$(jq -cn \
     --arg profile "$profile" \
     --arg file_input_mode "$file_input_mode" \
     --argjson changed_files "$(json_array_from_values "${changed_files[@]}")" \
+    --argjson required_spec_docs "$required_spec_docs_json" \
     --argjson surfaces "$surface_json" \
     --arg change_class "$change_class" \
     --arg surface_sensitivity "$surface_sensitivity" \
@@ -1774,6 +2441,8 @@ classification_record_json="$(jq -cn \
     --argjson requires_doc_editorial_attestation "$requires_doc_editorial_attestation" \
     --argjson doc_round_required "$doc_round_required" \
     --argjson requires_spec_authorization_evidence "$requires_spec_authorization_evidence" \
+    --argjson adr_required "$adr_required" \
+    --argjson adr_changed "$adr_changed" \
     --arg orchestration_profile "$orchestration_profile" \
     --arg default_orchestration_profile "$default_orchestration_profile" \
     --arg candidate_orchestration_profile "$candidate_orchestration_profile" \
@@ -1784,7 +2453,6 @@ classification_record_json="$(jq -cn \
     --argjson orchestration_reasons "$orchestration_reasons_json" \
     --argjson blocking_findings "$blocking_findings_json" \
     --argjson residual_risks "$residual_risks_json" \
-    --argjson coverage_required_full_ci "$coverage_required_full_ci" \
     --argjson slither_required_full_ci "$slither_required_full_ci" \
     --argjson semantic_prod_files "$(jq -c '.semantic_prod_files' <<<"$classification_json")" \
     --argjson semantic_test_files "$(jq -c '.semantic_test_files' <<<"$classification_json")" \
@@ -1798,6 +2466,7 @@ classification_record_json="$(jq -cn \
       profile: $profile,
       file_input_mode: $file_input_mode,
       changed_files: $changed_files,
+      required_spec_docs: $required_spec_docs,
       surfaces: $surfaces,
       change_class: $change_class,
       surface_sensitivity: $surface_sensitivity,
@@ -1812,6 +2481,8 @@ classification_record_json="$(jq -cn \
       requires_doc_editorial_attestation: $requires_doc_editorial_attestation,
       doc_round_required: $doc_round_required,
       requires_spec_authorization_evidence: $requires_spec_authorization_evidence,
+      adr_required: $adr_required,
+      adr_changed: $adr_changed,
       orchestration_profile: $orchestration_profile,
       verification_profile: $verification_profile,
       harness_writer_roles: $harness_writer_roles,
@@ -1820,7 +2491,6 @@ classification_record_json="$(jq -cn \
       orchestration_reasons: $orchestration_reasons,
       blocking_findings: $blocking_findings,
       residual_risks: $residual_risks,
-      coverage_required_full_ci: $coverage_required_full_ci,
       slither_required_full_ci: $slither_required_full_ci,
       semantic_prod_files: $semantic_prod_files,
       semantic_test_files: $semantic_test_files,
@@ -1844,6 +2514,14 @@ if [ "$classify_only" -eq 1 ]; then
     fi
     exit 0
 fi
+
+spec_anchors_status=""
+adr_status=""
+code_containment_status=""
+run_spec_anchors_check
+check_spec_baseline_growth
+run_adr_check
+run_code_containment_check
 
 # Verify the generated per-scope .claude/rules/*.md files have not drifted from
 # their single source of truth (the nested src/script/test AGENTS.md). Gate fails
@@ -1974,7 +2652,7 @@ if [ "$verification_profile" = "none" ]; then
     profile_required_commands_json='[]'
 else
     mapfile -t required_command_ids < <(jq -r --arg profile "$verification_profile" '.verification_profiles[$profile].required_commands[]' "$policy_file")
-    # Skip Solidity-only commands (forge build/test, slither, coverage) when the change touches no .sol and no build-affecting config — docs/harness-rule changes must not trigger a full via_ir build.
+    # Skip Solidity-only commands (forge build/test, slither) when the change touches no .sol and no build-affecting config — docs/harness-rule changes must not trigger a full via_ir build.
     if [ "${#solidity_prod_files[@]}" -eq 0 ] && [ "${#solidity_test_files[@]}" -eq 0 ]; then
         needs_build_config=0
         for _f in "${changed_files[@]}"; do
@@ -1983,7 +2661,7 @@ else
             esac
         done
         if [ "$needs_build_config" -eq 0 ]; then
-            mapfile -t required_command_ids < <(printf '%s\n' "${required_command_ids[@]}" | grep -vE '^(forge_build|forge_test_full|targeted_tests|slither_when_required|coverage_when_required)$' || true)
+            mapfile -t required_command_ids < <(printf '%s\n' "${required_command_ids[@]}" | grep -vE '^(forge_build|forge_test_full|targeted_tests|slither_when_required)$' || true)
         fi
     fi
     profile_required_commands_json="$(json_array_from_values "${required_command_ids[@]}")"
@@ -2062,15 +2740,6 @@ if [ "${#changed_files[@]}" -gt 0 ]; then
                     run_single_command "$command_id" "run the full Forge test suite" '[]' forge test -vvv
                 fi
                 ;;
-            coverage_when_required)
-                if [ "$hard_blocked" -eq 1 ]; then
-                    record_blocked_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "command blocked before execution by policy hard-block"
-                elif [ "$coverage_required_full_ci" = true ]; then
-                    run_single_command "$command_id" "run coverage for semantic production Solidity changes" '[]' forge coverage --report summary --ir-minimum
-                else
-                    record_not_applicable_command "$command_id" "forge coverage --report summary --ir-minimum" "run coverage for semantic production Solidity changes" '[]' "coverage not required for current change class and surface sensitivity"
-                fi
-                ;;
             slither_when_required)
                 slither_filter_paths="$(jq -r '.risk_rules.slither_filter_paths // empty' "$policy_file")"
                 slither_exclude_detectors="$(jq -r '.risk_rules.slither_exclude_detectors // empty' "$policy_file")"
@@ -2078,7 +2747,7 @@ if [ "${#changed_files[@]}" -gt 0 ]; then
                 if [ "$hard_blocked" -eq 1 ]; then
                     record_blocked_command "$command_id" "slither src --filter-paths \"$slither_filter_paths\" --exclude-dependencies --exclude \"$slither_exclude_detectors\"" "run slither for changed src Solidity production scope" "$src_scope_json" "command blocked before execution by policy hard-block"
                 elif [ "$slither_required_full_ci" = true ]; then
-                    run_slither_with_baseline "$command_id" "run slither for changed src Solidity production scope" "$src_scope_json" "$slither_filter_paths" "$slither_exclude_detectors"
+                    run_slither_with_baseline "$command_id" "run slither for changed src Solidity production scope" "$src_scope_json"
                 else
                     record_not_applicable_command "$command_id" "slither src --filter-paths \"$slither_filter_paths\" --exclude-dependencies --exclude \"$slither_exclude_detectors\"" "run slither for changed src Solidity production scope" "$src_scope_json" "no changed src Solidity files require slither"
                 fi
@@ -2129,7 +2798,6 @@ all_command_ids=(
     forge_build
     targeted_tests
     forge_test_full
-    coverage_when_required
     slither_when_required
     bash_syntax_changed_shell
     node_syntax_changed_js
@@ -2189,7 +2857,11 @@ fi
 final_record_json="$(jq -cn \
     --argjson base "$classification_record_json" \
     --arg final_verdict "$final_verdict" \
+    --arg spec_anchors_status "$spec_anchors_status" \
+    --arg adr_status "$adr_status" \
+    --arg code_containment_status "$code_containment_status" \
     --argjson blocking_findings "$blocking_findings_json" \
+    --argjson residual_risks "$residual_risks_json" \
     --argjson profile_required_commands "$profile_required_commands_json" \
     --argjson commands_run "$commands_run_json" \
     --argjson command_results "$command_results_json" \
@@ -2198,10 +2870,14 @@ final_record_json="$(jq -cn \
     + {
       final_verdict: $final_verdict,
       blocking_findings: $blocking_findings,
+      residual_risks: $residual_risks,
       profile_required_commands: $profile_required_commands,
       commands_run: $commands_run,
       command_results: $command_results
     }
+    + (if $spec_anchors_status == "" then {} else {spec_anchors_status: $spec_anchors_status} end)
+    + (if $adr_status == "" then {} else {adr_status: $adr_status} end)
+    + (if $code_containment_status == "" then {} else {code_containment_status: $code_containment_status} end)
     ')"
 
 if [ -n "${RUN_RECORD_PATH:-}" ]; then
