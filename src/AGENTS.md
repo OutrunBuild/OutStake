@@ -47,6 +47,12 @@ Fully annotate every public/external member (the whole ABI) with `///` or `/** .
 ## Error handling
 Prefer custom errors: `error InsufficientBalance();` + `revert InsufficientBalance();`, over `require(cond, "string")` (cheaper gas; the project already uses them heavily). Error names are PascalCase.
 
+## Code-length prechecks
+- Never add a code-length / `extcodesize` presence precheck whose only effect is converting, renaming, or moving an already fail-closed empty-return / ABI-decode / `extcodesize` revert into a custom error or an earlier revert. Any deployed contract passes such a check, so it cannot validate intended address identity, expected interface, or state; address correctness is manual/off-chain.
+- Do not add a custom error, interface, test, or doc entry solely to label such a check; let the first direct call requiring return data fail closed on its own.
+- Allowed only for a proven behavioral gate (artifact reuse vs deploy, salt-consumed/idempotency/logging state detection), proven silent-success prevention the next operation does not catch (clone/`delegatecall` to a codeless implementation; ERC-20 empty-return semantics), or a semantic contract-account presence gate where code presence itself is the enforced property. Require explicit proof: a trace or regression test showing observable behavior differs when the check is removed (and, for silent-success prevention, that the next operation does not already fail closed); without that proof, omit the check; when in doubt, omit it. Keep only the minimal revert/error and test justified by the proven behavior, and remove existing label-only checks with their dedicated errors/interfaces/tests/docs when touching that code.
+- Canonical rule: `.harness/runtime/editing-conventions.md` `Code-Length Prechecks` governs scope and spec-revision requirements.
+
 ## Security
 - **Checks-Effects-Interactions (CEI)**: perform checks first (caller, argument range, balance) → then apply state effects → only then interact with other contracts or transfer ETH. Prevents reentrancy; even calls to "known" contracts can reach unknown ones, so apply it always.
 - **Never use `tx.origin` for authorization** — always `msg.sender` (`tx.origin` lets a phished contract drain funds).

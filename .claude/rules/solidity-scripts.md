@@ -9,6 +9,12 @@ Auto-loads when you edit `script/` files. General Solidity style (named imports,
 ## Structure
 Split large deploys into focused scripts — `DeployToken.s.sol`, `DeployVault.s.sol` — plus an orchestrator `Deploy.s.sol` whose `run()` instantiates and calls each.
 
+## Code-length prechecks
+- Never add a code-length / `extcodesize` presence precheck whose only effect is converting, renaming, or moving an already fail-closed empty-return / ABI-decode / `extcodesize` revert into a custom error or an earlier revert. Any deployed contract passes such a check, so it cannot validate intended address identity, expected interface, or state; address correctness is manual/off-chain.
+- Do not add a custom error, interface, test, or doc entry solely to label such a check; let the first direct call requiring return data fail closed on its own.
+- Allowed only for a proven behavioral gate (artifact reuse vs deploy, salt-consumed/idempotency/logging state detection), proven silent-success prevention the next operation does not catch (clone/`delegatecall` to a codeless implementation; ERC-20 empty-return semantics), or a semantic contract-account presence gate where code presence itself is the enforced property. Require explicit proof: a trace or regression test showing observable behavior differs when the check is removed (and, for silent-success prevention, that the next operation does not already fail closed); without that proof, omit the check; when in doubt, omit it. Keep only the minimal revert/error and test justified by the proven behavior, and remove existing label-only checks with their dedicated errors/interfaces/tests/docs when touching that code.
+- Canonical rule: `.harness/runtime/editing-conventions.md` `Code-Length Prechecks` governs scope and spec-revision requirements.
+
 ## No hardcoded config or secrets
 - Read config from env: `vm.envAddress("ADMIN_ADDRESS")`, `vm.envOr("INITIAL_SUPPLY", uint256(1_000_000 ether))`.
 - Keys never in source. This repo's deploy scripts inherit `BaseScript` (`script/lib/BaseScript.s.sol`); its `setUp()` unconditionally requires the `PRIVATE_KEY` environment variable (`privateKey = vm.envUint("PRIVATE_KEY")`). The `script/ops/*.sh` wrappers `source "$repo_root/.env"` and call `forge script …` directly — they pass **no** `--account`/`--ledger` flags.

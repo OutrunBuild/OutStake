@@ -14,7 +14,7 @@ Harness commands:
 - `npm run gate:fast` - rapid local feedback: fmt, lint, build, and changed/mapped tests
 - `npm run gate` - default local gate, same as `gate:fast`
 - `npm run gate:full` - release-like local gate
-- `npm run gate:ci` - CI gate; CI must pass explicit changed-file input
+- `npm run gate:ci` - CI gate; CI runs the full gate over all surface files via `--all`
 
 `script/harness/gate.sh --classify-only` emits policy-derived orchestration fields without running verification commands.
 
@@ -22,9 +22,13 @@ Harness commands:
 
 1. **Classify surfaces** - every changed file is matched against `.harness/policy.json`.
 2. **Classify change class** - Solidity diffs are parsed for semantic changes while ignoring comments, whitespace, and punctuation-only lines.
-3. **Select orchestration** - gate emits `orchestration_profile`, `selected_writer_roles`, and `selected_review_roles`.
-4. **Run verification** - normal gate profiles run commands selected by profile and changed-file scope.
+3. **Select orchestration** - gate emits `orchestration_profile`, `harness_writer_roles`, `code_writer_roles`, and `code_review_roles`.
+4. **Run verification** - normal gate profiles run commands selected by profile and changed-file scope, plus the spec-anchor, ADR, and code-containment checkers on every verify.
 5. **Emit run record** - when `RUN_RECORD_PATH` is set, the gate writes classification, orchestration, command results, and final verdict.
+
+In verify mode the gate also runs the policy-enabled checkers on every verify (including no-op): `script/harness/check-spec-anchors.sh` over the Product Truth documents (no inline evidence labels; every `File.sol::symbol` reference in non-skipped paragraphs is validated; `current` means the anchor resolves, `stale` means unresolved but present in the version 2 baseline, `missing` means unresolved and unexempted), `script/harness/check-adr.sh` over the local-only, `.gitignore`d `docs/adr/` store (numbering, frontmatter, sections, supersession links, index, template, and no code references — `code_reference` rejects source/script/test paths, Solidity filenames, bare `.sh` / `.py` / `.js` / `.ts` script filenames, and code anchors in numbered ADRs; when `adr.local_only=true` and the directory is absent in clean clones/CI, the checker exits 0 with `skipped: true` and the gate emits `adr_status=skipped`), and `script/harness/check-code-containment.sh` over policy-matched Solidity files (no `docs/` paths or ADR identifiers in comments/NatSpec/error strings). The gate emits `spec_anchors_status`, `adr_status` (`pass` / `fail` / `skipped`), and `code_containment_status`; their failures are blocking when each checker's `hard_block_on_broken=true` and warnings otherwise. The gate also emits `adr_required` / `adr_changed` and blocks with `adr_required_missing` when a change matches policy `adr.required_paths` without a changed numbered ADR file — only when the local ADR store exists — and enforces the version 2 spec-anchor baseline growth guard with `spec_baseline_growth`.
+
+Product Truth prose is normative by default; `check-spec-anchors.sh` checks traceability references mechanically while `spec-reviewer`, code review, and tests remain responsible for semantic conformance. Architecture decisions are recorded locally in the local-only `docs/adr/` store (gitignored, not committed/pushed or distributed with the repository) using `docs/adr/template.md` and indexed in `docs/adr/README.md`; ADRs are Decision-layer records, not specs, and must not reference code — only `docs/**` documents and other ADRs. Open-source Solidity code comments must be self-contained; they must not reference internal docs or ADR identifiers (see `docs/VERIFICATION.md` and `AGENTS.md`).
 
 Change classes: `no-op` | `non-semantic` | `test-semantic` | `prod-semantic`.
 
@@ -44,7 +48,7 @@ Production Solidity semantic changes never downgrade by static allowlist and nev
 
 ## Verification Commands
 
-The per-command condition matrix (fast vs full/ci gating for fmt, lint, build, targeted/full tests, coverage, slither, shell/JS syntax, and npm ci) is maintained as a single source in `docs/VERIFICATION.md`.
+The per-command condition matrix (fast vs full/ci gating for fmt, lint, build, targeted/full tests, slither, shell/JS syntax, and npm ci) is maintained as a single source in `docs/VERIFICATION.md`.
 
 ## Test Mapping
 
@@ -79,4 +83,4 @@ Integration entry points (genesis): new uAsset supply is handed to the Memeverse
 | 5 | Inbound `_credit` mints while paused — `totalSupply` can increase during pause | uAsset | `OutrunOFTUpgradeable.sol::_credit` (calls `OutrunERC20Upgradeable._update` bypassing `whenNotPaused`, remaps zero-recipient to `0xdead`); `docs/spec/common-foundations.md`「Pause 与跨链 OFT 执行边界」, `docs/spec/protocol.md`「当前范围 · assets」 | Asymmetry is intentional for cross-chain safety: in-flight LayerZero messages must not revert or funds are permanently lost. Integrators must not assume `totalSupply` is static while `paused() == true`; monitor `Transfer` events from `address(0)` during pause. |
 | 6 | Forced native reception (`receive()`) — contract balance can be inflated by anyone | SY family | `SYBaseUpgradeable.sol::receive` (`receive() external payable {}`) | Anyone can force-send native ETH/BNB to an SY contract via `selfdestruct` or coinbase. This does not mint SY shares and is not yield-bearing (`_selfBalance` aware). SY `sweep()` can rescue stranded native only by owner and blocks `yieldBearingToken` and `address(this)`. Do not account SY backing by `address(this).balance`. |
 
-References: canonical spec is `docs/spec/common-foundations.md` ("Pause 与跨链 OFT 执行边界", "OFT 与 minter 债务豁免边界", "OFT 换算参数") and `docs/spec/protocol.md` (system scope). Code comments at the cited locations are the secondary truth.
+References: `docs/spec/**` is approved should-be truth (Product Truth): see `docs/spec/common-foundations.md` ("Pause 与跨链 OFT 执行边界", "OFT 与 minter 债务豁免边界", "OFT 换算参数") and `docs/spec/protocol.md` (system scope). Current code, tests, and deployment artifacts are Implementation Evidence; code comments at the cited locations are descriptive only.

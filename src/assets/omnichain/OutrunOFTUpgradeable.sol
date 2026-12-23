@@ -104,7 +104,6 @@ abstract contract OutrunOFTUpgradeable is
         // window == 0 is reserved by OutrunRateLimiterUpgradeable for the unconfigured/deleted
         // unlimited sentinel; reject it here so configured limits cannot be mistaken for that state.
         if (window == 0) revert InvalidWindowSeconds();
-        if (limit == 0) revert InvalidRateLimit();
         // decay = limit*elapsed/window is stepwise (integer division discards remainder).
         // If limit << window, capacity appears frozen for many seconds (e.g. limit=100, window=86400
         // -> decay=0 for 863s). Keep limit >= window per LayerZero devtools advice to guarantee

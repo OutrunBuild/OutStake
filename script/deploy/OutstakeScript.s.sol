@@ -441,10 +441,12 @@ contract OutstakeScript is BaseScript {
             revert InvalidAddress();
         }
         // Mirror of the PSM `initialize` reserve-leg guard: fail closed before the CREATE3 deploy
-        // on an EOA/non-ERC20 reserve (no code, unreadable decimals) or a >18-dec reserve (would
-        // underflow the PSM face-value scale) — the binding is immutable with no post-deploy fix.
+        // on an EOA/non-ERC20 reserve or a >18-dec reserve (would underflow the PSM face-value
+        // scale) — the binding is immutable with no post-deploy fix. There is no code-length
+        // precheck: an EOA/codeless address returns empty staticcall data, rejected by the length
+        // check below; any address whose decimals() call does not return a valid 32-byte uint8
+        // (including a 32-byte precompile result that fails ABI decoding) fails closed.
         if (reserve != address(0)) {
-            if (reserve.code.length == 0) revert InvalidAddress();
             (bool decimalsOk, bytes memory decimalsRet) =
                 reserve.staticcall(abi.encodeCall(IERC20Metadata.decimals, ()));
             if (!decimalsOk || decimalsRet.length != 32) revert InvalidAddress();
