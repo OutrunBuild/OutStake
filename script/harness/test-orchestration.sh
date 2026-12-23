@@ -3152,4 +3152,8 @@ jq -e '
   ]
 ' <<<"$prose_json" >/dev/null
 
+bash script/harness/test-prose-invariants.sh
+bash script/harness/test-diff-evidence.sh
+bash script/harness/test-prose-lint.sh
+
 echo "orchestration tests passed"

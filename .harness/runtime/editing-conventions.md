@@ -20,4 +20,9 @@ Read before editing `.sol` files, tests/mocks, `docs/`, or nested `{src,script,t
 - Mocks go in the area's `mocks/` subdirectory (e.g. `test/support/mocks/`, `test/upgradeable/mocks/`, `test/deploy/mocks/`); reuse `src/` interfaces unless insufficient.
 - Every mock implementing a production interface must model every seam the tested path depends on. If a mock intentionally models only part of an interface, its header NatSpec MUST include `@dev Partial mock:` listing modeled and unmodeled seams.
 - Token-surface seams must stay consistent: `getTokensIn`/`getTokensOut` must match `isValidTokenIn`/`isValidTokenOut`, and `redeem` must not mint new mock SY to satisfy a token-out path.
-- Mechanical rules enforced by `script/harness/check-prose-invariants.sh` and `gate.sh`: no `File.sol:123` line-number citations in `docs/` (use `File.sol::symbol`), no test inheritance of concrete upgradeable `src/` contracts (abstract upgradeable harnesses allowed only under `*/mocks/*`), and `.claude/rules/solidity-*.md` stay synced via `bash script/harness/sync-agent-docs.sh`.
+- Check inheritance against `test/AGENTS.md` even when automated checks pass.
+
+## Documentation
+
+- Outside `docs/review/`, cite code in `docs/` by `File.sol::symbol` or `File.sol` without line numbers.
+- Edit nested `AGENTS.md` files at the source and regenerate `.claude/rules/solidity-*.md` with `bash script/harness/sync-agent-docs.sh`.

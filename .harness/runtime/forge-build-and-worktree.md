@@ -10,9 +10,9 @@ Read before any `forge` call or work under `.worktrees/*`.
 
 ## Serialized Forge Builds (`via_ir = true`, 12–15 min cold rebuild)
 
-- Route every compile-capable `forge` invocation (`build`, `compile`, `test`) through `bash script/harness/forge-serialize.sh <args...>` (raw invocations are blocked by `.agents/hooks/safety-guard.py` to prevent concurrent cache corruption). `fmt` / `config` / `lint` / `test --list` need no lock.
+- Route every compile-capable `forge` invocation (`build`, `compile`, `test`) through `bash script/harness/forge-serialize.sh <args...>`. Where enabled, `.agents/hooks/safety-guard.py` blocks matching raw commands in `run_command`. Serialization is required regardless of hook coverage. `fmt` / `config` / `lint` / `test --list` need no lock.
 - Do not pass `--force` unless: compiler settings changed, `lib/` updated, build output is suspect, CI/pre-release clean build, or after `forge clean`.
-- Before invoking a queued build/compile, warn the user it may wait behind an active build; if output starts with `forge-serialize: ... waiting`, report it as a normal queue wait, not a hang.
+- Before invoking a build, compile or test that may queue, warn the user it may wait behind an active build; if output starts with `forge-serialize: ... waiting`, report it as a normal queue wait, not a hang.
 
 ## Post-Build `forge-lint` Baseline
 

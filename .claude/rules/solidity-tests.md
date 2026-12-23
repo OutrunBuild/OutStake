@@ -4,7 +4,7 @@ paths:
 ---
 # Solidity tests (`test/`)
 
-Repo-specific test conventions (test-mapping registration in `.harness/policy.json` and upgradeable inheritance boundaries are enforced mechanically by `gate.sh` and `check-prose-invariants.sh`).
+Register test mappings in `.harness/policy.json`. Review inheritance manually because `check-prose-invariants.sh` uses heuristics.
 
 ## Naming & Layout
 - Files end in `.t.sol`, inherit `forge-std/Test.sol`, and mirror `src/` structure.
@@ -18,5 +18,5 @@ Repo-specific test conventions (test-mapping registration in `.harness/policy.js
 
 ## Mocks & Inheritance
 - Follow `.harness/runtime/editing-conventions.md` (`Mock Fidelity & Test Placement`): mocks live under `<area>/mocks/`, reuse `src/` interfaces, model every seam the tested path depends on, declare `@dev Partial mock:` when intentionally partial, and keep token-surface seams mutually consistent.
-- Never inherit concrete upgradeable `src/` contracts; abstract upgradeable harnesses are allowed only inside `*/mocks/*` (enforced by `check-prose-invariants.sh`).
+- Never inherit concrete upgradeable `src/` contracts. Only harnesses in the area’s `mocks/` may inherit abstract upgradeable contracts, solely to implement abstract functions for unit tests or expose internal `pure`/`view` functions.
 - Run tests through `bash script/harness/forge-serialize.sh test ...` (see `.harness/runtime/forge-build-and-worktree.md`).

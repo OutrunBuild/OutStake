@@ -13,7 +13,7 @@ Read only what the task requires, in fixed control-file order:
 Read on trigger:
 - `.harness/runtime/forge-build-and-worktree.md` — before any `forge` call or work under `.worktrees/*`.
 - `.harness/runtime/editing-conventions.md` — before editing `.sol` files, tests/mocks, `docs/`, or nested `AGENTS.md`.
-- `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md` — before editing `.sol` in that scope (equivalent generated `.claude/rules/solidity-*.md` auto-load in Claude Code/DSH/Pi; read manually in tools that do not auto-load them).
+- `src/AGENTS.md`, `script/AGENTS.md`, `test/AGENTS.md` — before editing `.sol` in that scope (equivalent generated `.claude/rules/solidity-*.md` may auto-load depending on the tool; otherwise read manually).
 
 ## Truth Precedence
 
@@ -30,14 +30,15 @@ A semantic spec–implementation mismatch is a conformance failure: fail-closed,
 - `main-orchestrator` stays in the primary session (never a project agent file); do not create a parallel control plane.
 - **Classify before editing**: once planned files are known, run `bash script/harness/gate.sh --classify-only --planned-files <path> [...]` and follow emitted routing (`orchestration_profile`, writer/review roles, blockers) plus `.harness/runtime/main-session-contract.md` (including the low-risk small-change exception, doc-round, `spec-reviewer` hook, and authorization-evidence protocol).
 - **Verify after editing**: default local completion is `gate:fast` with exact `--changed-files <path> [...]` (plus `GATE_DIFF_BASE=<ref>` or a temp `CHANGE_CLASSIFIER_DIFF_FILE` outside the repo when `.sol` files changed). Use `full`/`ci` only when requested or in CI.
-- **`fix:` regression sensitivity**: changes adding/modifying regression tests should attach `PROVE_RED_RECORD` from `bash script/harness/prove-regression-sensitivity.sh --base <ref>` (`confirmed` required; re-run if `src/`, `test/`, `script/`, `foundry.toml`, or `remappings.txt` changes).
-- **Mechanically enforced by `gate.sh`** (do not duplicate in prose; fix violations reported by gate):
+- **`fix:` regression sensitivity**: changes adding/modifying regression tests must attach `PROVE_RED_RECORD` from `bash script/harness/prove-regression-sensitivity.sh --base <ref>` (`confirmed` required even when a missing record only triggers a warning; re-run if `src/`, `test/`, `script/`, `foundry.toml`, or `remappings.txt` changes).
+- **Checks run by `gate.sh`** (fix reported violations):
   - `check-spec-anchors.sh` (spec symbol links & shrink-only baseline)
   - `check-adr.sh` (Git-tracked `docs/adr/` Nygard/MADR format; write an ADR only when all 3 questions in `docs/adr/README.md` hold; ADRs may reference code)
   - `check-code-containment.sh` (Solidity comments/NatSpec/strings must be self-contained — no `docs/` or `ADR` refs)
-  - `check-prose-invariants.sh` (no line-number `File.sol:123` refs in docs, no `docs/superpowers/` in product docs/README, no audit/review refs or finding IDs in Solidity or Product Truth docs, no test inheritance of concrete upgradeable `src/` contracts or abstract ones outside `mocks/`, `.harness/runtime/*.md` registered in `docs/TRACEABILITY.md`)
+  - `check-prose-invariants.sh` (non-fenced docs/Solidity scans for line citations, draft references and audit provenance with excluded trees and `docs/LESSONS.md` exemptions, runtime doc registration, and likely transitive upgradeable inheritance in tests)
   - `sync-agent-docs.sh --check` (`.claude/rules/solidity-*.md` generated from `{src,script,test}/AGENTS.md`)
   - `check-agent-role-sync.sh` (identical `## Role` bodies across `.claude/agents/`, `.codex/agents/`, `.zcode/agents/`)
+- Keep `docs/superpowers/` drafts out of product docs and README. Harness files may reference drafts only to exclude them from truth sources.
 - **Self-contained fixes**: never reference audit/review finding IDs or provenance (`fix for F-007`, `per review #12`) in code, tests, scripts, or non-audit docs; state behavior/invariant/rationale in domain terms.
 - Current Solidity contracts are pre-deployment unless a human explicitly requires deployed compatibility.
 - Deleting untracked files from the working tree requires explicit human confirmation.

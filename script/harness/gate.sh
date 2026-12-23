@@ -1454,6 +1454,26 @@ PY
     append_finding blocking_findings_json "verifier" "spec anchor baseline grew without SPEC_BASELINE_GROWTH_APPROVED=1: $added_summary" "spec_baseline_growth" "error"
 }
 
+copy_external_diff() {
+    # Both the supplied entry and its resolved target must be outside the checkout.
+    python3 - "$1" "$2" <<'PY'
+import os
+from pathlib import Path
+import shutil
+import sys
+
+root = Path.cwd()
+source = Path(sys.argv[1])
+try:
+    target = source.resolve(strict=True)
+    if root in Path(os.path.abspath(source)).parents or root in target.parents or not target.is_file():
+        sys.exit(1)
+    shutil.copyfile(target, sys.argv[2])
+except (OSError, RuntimeError):
+    sys.exit(1)
+PY
+}
+
 diff_covers_changed_files() {
     local diff_file="$1"
     shift
@@ -1894,19 +1914,14 @@ elif [ "${#classification_solidity_files[@]}" -gt 0 ]; then
     if [ "${#planned_files_args[@]}" -gt 0 ]; then
         planned_solidity_classification=1
         : >"$patch_file"
+    elif [ -n "${CHANGE_CLASSIFIER_DIFF_FILE:-}" ]; then
+        if ! copy_external_diff "$CHANGE_CLASSIFIER_DIFF_FILE" "$patch_file" || [ ! -s "$patch_file" ]; then
+            diff_evidence_error=1
+        elif [ "${#changed_files_args[@]}" -gt 0 ] && ! diff_covers_changed_files "$patch_file" "${classification_solidity_files[@]}"; then
+            diff_evidence_error=1
+        fi
     elif [ "${#changed_files_args[@]}" -gt 0 ]; then
-        if [ -n "${CHANGE_CLASSIFIER_DIFF_FILE:-}" ]; then
-            if [ ! -r "${CHANGE_CLASSIFIER_DIFF_FILE}" ]; then
-                diff_evidence_error=1
-            else
-                cp "${CHANGE_CLASSIFIER_DIFF_FILE}" "$patch_file"
-                if [ ! -s "$patch_file" ]; then
-                    diff_evidence_error=1
-                elif ! diff_covers_changed_files "$patch_file" "${classification_solidity_files[@]}"; then
-                    diff_evidence_error=1
-                fi
-            fi
-        elif [ -n "${GATE_DIFF_BASE:-}" ]; then
+        if [ -n "${GATE_DIFF_BASE:-}" ]; then
             if ! git diff --unified=0 "${GATE_DIFF_BASE}" "${GATE_DIFF_HEAD:-HEAD}" -- "${classification_solidity_files[@]}" >"$patch_file"; then
                 diff_evidence_error=1
             elif [ ! -s "$patch_file" ]; then
@@ -1917,11 +1932,7 @@ elif [ "${#classification_solidity_files[@]}" -gt 0 ]; then
             : >"$patch_file"
         fi
     else
-        if [ -n "${CHANGE_CLASSIFIER_DIFF_FILE:-}" ] && [ -r "${CHANGE_CLASSIFIER_DIFF_FILE}" ]; then
-            cp "${CHANGE_CLASSIFIER_DIFF_FILE}" "$patch_file"
-        else
-            git diff --cached --unified=0 -- "${classification_solidity_files[@]}" >"$patch_file" || true
-        fi
+        git diff --cached --unified=0 -- "${classification_solidity_files[@]}" >"$patch_file" || true
     fi
 else
     : >"$patch_file"
@@ -2111,9 +2122,9 @@ if [ "$all_mode" -eq 0 ]; then
         append_finding blocking_findings_json "main-orchestrator" "changed-files mode for Solidity changes requires CHANGE_CLASSIFIER_DIFF_FILE or GATE_DIFF_BASE to classify non-semantic diffs deterministically" "semantic-classification-requires-diff" "error"
     fi
 
-    if [ "${#changed_files_args[@]}" -gt 0 ] && { [ "${#solidity_prod_files[@]}" -gt 0 ] || [ "${#solidity_test_files[@]}" -gt 0 ]; } && [ "$diff_evidence_error" -eq 1 ]; then
+    if [ "$diff_evidence_error" -eq 1 ]; then
         hard_blocked=1
-        append_finding blocking_findings_json "main-orchestrator" "changed-files mode provided unusable diff evidence for Solidity classification" "semantic-classification-diff-unusable" "error"
+        append_finding blocking_findings_json "main-orchestrator" "unusable Solidity diff evidence: provide a readable nonempty patch outside the repository covering changed files or a valid GATE_DIFF_BASE" "semantic-classification-diff-unusable" "error"
     fi
 fi
 
