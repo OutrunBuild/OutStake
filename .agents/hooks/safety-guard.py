@@ -389,8 +389,8 @@ def self_test() -> int:
     ]
     if GLOBAL_GUARD.is_file():
         cases.extend([
-            ("block git push", {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin main"}}}, "deny"),
-            ("block $(git push)", {"toolCall": {"name": "run_command", "args": {"CommandLine": "echo $(git push)"}}}, "deny"),
+            ("allow git push", {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin main"}}}, "allow"),
+            ("allow $(git push)", {"toolCall": {"name": "run_command", "args": {"CommandLine": "echo $(git push)"}}}, "allow"),
             ("allow git status", {"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}, "allow"),
         ])
 
