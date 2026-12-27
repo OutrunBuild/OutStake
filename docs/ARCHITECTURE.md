@@ -72,9 +72,9 @@
 - `src/router/interfaces/IMemeverseLauncher.sol`
 - `src/router/interfaces/IPOLendGenesis.sol`
 - 把 token <-> SY <-> CDP 仓位、PSM 兑换组合为单次入口，并承载 memeverseLauncher genesis 集成。
-- genesis 为双路径：路径 A（PSM 门）`OutrunRouter.sol::genesisByPSM` 以 reserve token 经 PSM 1:1 面值铸 uAsset 后全额交 launcher（无仓位、无债务，router 侧后置断言）；路径 B（CDP 门）双计价入口——`OutrunRouter.sol::genesisByToken`（token 计价正门）/ `OutrunRouter.sol::genesisBySY`——为薄转发便利层，转发至 SP 原生物理门 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis`（面值/价值平价铸出，uAsset 铸给 SP 自身、交易内全额交 launcher，SP 侧后置断言；任意 EOA/合约可直调 SP，router 非必经）。自由质押入口（`stakeFromToken`/`stakeFromSY`）随 v1 genesis-only 决策删除。双门之外另有杠杆创世门 `OutrunRouter.sol::leveragedGenesisByPSM`：reserve token 经 PSM 面值铸 uAsset 后全额作为 Memeverse 侧 POLend 杠杆创世利息（借出额度记 `genesisUser`），无仓位、无 launcher 交付，`polend` 地址经 owner 测试期 setter 登记（生产冻结 immutable，完整行为见 `docs/spec/router/router-and-user-flows.md`「杠杆创世门」节）。另有双组合入口 `OutrunRouter.sol::genesisAndPreorder` / `OutrunRouter.sol::leveragedGenesisAndPreorder` 编排多来源资金，单笔原子完成创世+预购——UAsset/Psm 来源腿由 router 自身持有并消费中间 uAsset（非薄转发），Stake 来源创世腿仍薄转发 SP（router 不经手 uAsset），Credit 来源腿消费 GenesisCredit（行为见 `docs/spec/router/router-and-user-flows.md`「组合参与入口（创世+预购）」节）。
+- genesis 为双路径：路径 A（PSM 门）`OutrunRouter.sol::genesisByPSM` 以 reserve token 经 PSM 1:1 面值铸 uAsset 后全额交 launcher（无仓位、无债务，router 侧后置断言）；路径 B（CDP 门）双计价入口——`OutrunRouter.sol::genesisByToken`（token 计价正门）/ `OutrunRouter.sol::genesisBySY`——为薄转发便利层，转发至 SP 原生物理门 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis`（面值/价值平价铸出，uAsset 铸给 SP 自身、交易内全额交 launcher，SP 侧后置断言；任意 EOA/合约可直调 SP，router 非必经）。自由质押入口（`stakeFromToken`/`stakeFromSY`）随 v1 genesis-only 决策删除。双门之外另有杠杆创世门 `OutrunRouter.sol::leveragedGenesisByPSM`：reserve token 经 PSM 面值铸 uAsset 后全额作为 Memeverse 侧 POLend 杠杆创世利息（借出额度记 `genesisUser`），无仓位、无 launcher 交付，`polend` 地址经 owner 测试期 setter 登记（生产冻结 immutable，完整行为见 `docs/spec/router/router-and-user-flows.md`「杠杆创世门」节）。单腿预购 `OutrunRouter.sol::preorderByPSM` 使用 PSM 费后铸出额。两个通用组合入口 `OutrunRouter.sol::genesisAndPreorder` / `OutrunRouter.sol::leveragedGenesisAndPreorder` 编排多来源资金，单笔原子完成创世+预购——UAsset/Psm 来源腿由 router 自身持有并消费中间 uAsset（非薄转发），Stake 来源创世腿仍薄转发 SP（router 不经手 uAsset）。Credit 改用 `leveragedGenesisWithCreditAndPreorderByUAsset` 或 `leveragedGenesisWithCreditAndPreorderByPSM`，直接从调用账户向 POLend 付券，随后为同一账户预购（行为见 `docs/spec/router/router-and-user-flows.md`「组合参与入口（创世+预购）」节）。
 - `OutrunRouter` 不进入 upgradeable product surface；仍保持非 upgradeable、可重部署 helper，并通过参数或配置调用 proxy-backed uAsset / SY / position / PSM。
-- target registry 由 owner 在 pre-mainnet wiring 阶段配置：`OutrunRouter.sol::setTrustedSY` 登记 SY，`OutrunRouter.sol::setTrustedSP` 登记并校验 `SP -> SY` canonical pair，`OutrunRouter.sol::setPsmForUAsset` 登记路径 A 与杠杆创世门共用的 `(uAsset, reserveToken) -> PSM` 配对绑定（现状即配对三参登记）；router 在任何 pull 或精确 approve 前拒绝未登记或不匹配的 target。registry 为 owner 持续 live 能力，不随主网上线冻结移除（见 `docs/spec/protocol.md`「router」）。
+- target registry 由 owner 在 pre-mainnet wiring 阶段配置：`OutrunRouter.sol::setTrustedSY` 登记 SY，`OutrunRouter.sol::setTrustedSP` 登记并校验 `SP -> SY` canonical pair，`OutrunRouter.sol::setPsmForUAsset` 登记创世与预购共用的 `(uAsset, reserveToken) -> PSM` 配对绑定（现状即配对三参登记）；router 在相应腿拉款或精确 approve 前拒绝未登记或不匹配的 target。registry 为 owner 持续 live 能力，不随主网上线冻结移除（见 `docs/spec/protocol.md`「router」）。
 
 ### 1.7 集成与 Oracle 层
 
@@ -227,9 +227,9 @@ OutrunRouter (concrete)
   依赖:
     → IStandardizedYield               deposit / redeem / preview*
     → IOutrunStakeManager              stakeForGenesis / preview*
-    → IPSM                             mint（路径 A 与杠杆创世门，经 `OutrunRouter.sol::_psmMintForRouter` 共用）
-    → IMemeverseLauncher               genesis（仅路径 A genesisByPSM）
-    → IPOLendGenesis                   leveragedGenesis / marketUAsset（杠杆创世门 `OutrunRouter.sol::leveragedGenesisByPSM`）
+    → IPSM                             mint（创世和预购的 Psm 路径共用 `OutrunRouter.sol::_psmMintForRouter`）
+    → IMemeverseLauncher               genesis / preorder / getUAssetByVerseId
+    → IPOLendGenesis                   leveragedGenesis / marketUAsset / launcher / leveragedGenesisWithCreditFor
     → TokenHelper
     → GenesisGateLib                   assertFullConsumption（genesis 物理门全额消费断言，SP/Router 双侧三入口共用）
 ```
@@ -298,10 +298,10 @@ OutrunExchangeOracleAdapter
 | Caller | Callee | 入口 |
 | --- | --- | --- |
 | Router | SY | `mintSYFromToken` → `SY.deposit`；`redeemSyToToken` → `SY.redeem` |
-| Router | PSM | `genesisByPSM` / `leveragedGenesisByPSM` → `IPSM.mint`（路径 A 与杠杆创世门，经 `psmForUAsset` registry 寻址、共用 `OutrunRouter.sol::_psmMintForRouter`） |
-| Router | POLend | `leveragedGenesisByPSM` → `marketUAsset` 复读校验 + `leveragedGenesis`（杠杆创世门，经 `polend` 登记寻址，全额拉款） |
+| Router | PSM | 创世或预购使用储备时，按 `psmForUAsset` 配对寻址，经 `OutrunRouter.sol::_psmMintForRouter` 调用 `IPSM.mint` |
+| Router | POLend | 杠杆创世复读 `marketUAsset`。实付利息经 `leveragedGenesis` 从 Router 扣 uAsset。Credit 专用入口另复读 `launcher`，经 `leveragedGenesisWithCreditFor` 从用户扣券，要求 POLend 已信任该 Router |
 | Router | Position | `genesisBySY`/`genesisByToken` → `stakeForGenesis`（路径 B 双入口薄转发，面值 CDP 开仓） |
-| Router | Launcher | `genesisByPSM` → `launcher.genesis`（仅路径 A；router 侧精确 approve 后全额消费） |
+| Router | Launcher | 普通创世调用 `genesis`，单腿预购和组合入口调用 `preorder`。Router 交付 uAsset 时精确授权、断言全额消费，组合入口经 `getUAssetByVerseId` 解析币种 |
 | Position | Launcher | `stakeForGenesis` → `launcher.genesis`（路径 B；SP 侧精确 approve 后全额消费，后置断言） |
 | Position | uAsset | `stakeForGenesis` → `mint`；`redeem` 本金腿 → `repay` |
 | Position | SY | `redeem` → `SY.redeem`（非 SY tokenOut 时经 adapter 兑换） |

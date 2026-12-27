@@ -18,15 +18,14 @@ interface IOutrunRouter {
      * @notice Funding source a combined-entrypoint leg draws its input from.
      * @dev `UAsset` pulls the verse's uAsset directly from the caller; `Psm` mints uAsset through the
      *      owner-registered PSM for the (uAsset, reserveToken) pair; `Stake` converts an input token
-     *      into a genesis CDP position through a trusted SP; `Credit` pays pre-minted GenesisCredit.
+     *      into a genesis CDP position through a trusted SP.
      *      The allowed matrix is family-scoped and enforced per leg before any funds move
      *      (see `FundSourceNotAllowed`).
      */
     enum FundSource {
         UAsset,
         Psm,
-        Stake,
-        Credit
+        Stake
     }
 
     /**
@@ -131,8 +130,8 @@ interface IOutrunRouter {
     /**
      * @notice Thrown by the combined entrypoints when a leg's funding source is outside the family's
      *      allowed matrix; checked before any funds move.
-     * @dev Family matrix: the genesis leg rejects `Credit` on the normal family and `Stake` on the
-     *      leveraged family; the preorder leg accepts only `UAsset` and `Psm` on both families.
+     * @dev Family matrix: the leveraged genesis leg rejects `Stake`; the preorder leg accepts only
+     *      `UAsset` and `Psm` on both families. Credit combinations use their dedicated entrypoints.
      * @param source Rejected funding source.
      * @param leveragedFamily Whether the rejecting entrypoint is the leveraged family
      *      (`leveragedGenesisAndPreorder`).
@@ -146,10 +145,13 @@ interface IOutrunRouter {
      */
     error FundFieldMustBeZero(FundSource source);
 
-    /// @notice Thrown by `leveragedGenesisAndPreorder`'s credit-funded genesis leg when no
-    ///      GenesisCredit token is registered for the uAsset family; fails closed before any funds
-    ///      move.
-    error NoCreditForUAsset(address uAsset);
+    /**
+     * @notice Thrown by the dedicated Credit combination entrypoints when POLend's launcher does
+     *      not match the router's configured Memeverse launcher.
+     * @param expected Router-configured Memeverse launcher.
+     * @param actual Launcher reported by POLend.
+     */
+    error CreditLauncherMismatch(address expected, address actual);
 
     /**
      * @notice Registers or revokes a standardized-yield target for router entrypoints.
@@ -311,8 +313,8 @@ interface IOutrunRouter {
      *      `user` or leg amount reverts `ZeroInput`; the verse's uAsset is resolved through
      *      `IMemeverseLauncher(memeverseLauncher).getUAssetByVerseId(verseId)` and a zero read fails
      *      closed with `ZeroInput`; each leg's funding source is checked against the family matrix
-     *      (reverting `FundSourceNotAllowed`: the genesis leg rejects `Credit`, the preorder leg
-     *      accepts only `UAsset` and `Psm`) and unused fields must be zero (reverting
+     *      (reverting `FundSourceNotAllowed`: the preorder leg accepts only `UAsset` and `Psm`)
+     *      and unused fields must be zero (reverting
      *      `FundFieldMustBeZero`); and `msg.value` must equal the legs' combined native need
      *      (uAsset-funded legs take none; the sum is computed unchecked, so a wrapped sum that
      *      differs from `msg.value` reverts `NativeAmountMismatch` at the entry gate, while the
@@ -349,18 +351,15 @@ interface IOutrunRouter {
      * @notice Atomically runs a leveraged-genesis interest leg and a preorder leg for `user` against
      *      one verse, each leg funded by its own `FundInput`.
      * @dev Caller-funded path. Same shared preamble as `genesisAndPreorder` with the leveraged family
-     *      matrix (the genesis leg accepts `UAsset`, `Psm`, and `Credit` and rejects `Stake`; the
-     *      preorder leg accepts only `UAsset` and `Psm`), then the POLend family gate runs
+     *      matrix (the genesis leg accepts `UAsset` and `Psm` and rejects `Stake`; the preorder leg
+     *      accepts only `UAsset` and `Psm`), then the POLend family gate runs
      *      source-independently before any funds move: a zero `polend` reverts `PolendNotSet` and
      *      `IPOLendGenesis(polend).marketUAsset(verseId)` must equal the launcher-resolved uAsset
      *      (an unregistered verse reads address(0) and reverts `PolendMarketUAssetMismatch`),
      *      mirroring `leveragedGenesisByPSM`. The interest leg books its source into POLend — the
-     *      uAsset-funded branch pulls the caller's uAsset, the PSM-funded branch mints through the
-     *      registered PSM, and the credit-funded branch resolves the family's credit token through
-     *      `IGenesisCreditRegistry(IPOLendGenesis(polend).creditFactory()).creditOf(uAsset)` (a zero
-     *      resolution reverts `NoCreditForUAsset` before any funds move) and pays it via
-     *      `leveragedGenesisWithCredit` — each branch approving exactly its amount to `polend` and
-     *      crediting the borrowed debt to `user`; the preorder leg funds
+     *      uAsset-funded branch pulls the caller's uAsset and the PSM-funded branch mints through
+     *      the registered PSM — each branch approving exactly its amount to `polend` and crediting
+     *      the borrowed debt to `user`; the preorder leg funds
      *      `IMemeverseLauncher.preorder`. Every leg must consume its token in full or the whole
      *      call reverts (GenesisGateLib full-consumption assertion).
      * @param verseId POLend market identifier the interest is booked against; the router resolves it
@@ -374,6 +373,47 @@ interface IOutrunRouter {
         FundInput calldata genesisInput,
         FundInput calldata preorderInput,
         address user
+    ) external payable;
+
+    /**
+     * @notice Atomically pays GenesisCredit interest to POLend and funds an uAsset preorder, both
+     *      for `msg.sender`.
+     * @dev Caller-funded Credit entrypoint. Rejects a zero `creditAmount` or `preorderAmount` with
+     *      `ZeroInput`, resolves the verse uAsset through the launcher, then requires POLend's
+     *      market uAsset, configured launcher, and trusted-router binding to agree with this router.
+     *      The Credit leg calls POLend's router-restricted `leveragedGenesisWithCreditFor` with
+     *      `msg.sender`, so POLend pulls Credit directly from the caller and the router never holds
+     *      or approves Credit. The uAsset preorder leg follows `_uAssetToLauncher`'s uint128 bound,
+     *      exact-approval, full-consumption discipline and credits `msg.sender`.
+     * @param verseId Launcher and POLend market identifier.
+     * @param creditAmount GenesisCredit amount paid as interest to POLend.
+     * @param preorderAmount uAsset amount paid into the launcher preorder.
+     */
+    function leveragedGenesisWithCreditAndPreorderByUAsset(
+        uint256 verseId,
+        uint256 creditAmount,
+        uint256 preorderAmount
+    ) external;
+
+    /**
+     * @notice Atomically pays GenesisCredit interest to POLend and funds a PSM-backed preorder,
+     *      both for `msg.sender`.
+     * @dev Caller-funded Credit entrypoint. Rejects a zero `creditAmount` or `amountIn` with
+     *      `ZeroInput`, then enforces the native/ERC20 value rule (`reserveToken == NATIVE`
+     *      requires `msg.value == amountIn`; ERC20 requires zero attached value). Resolves the verse
+     *      uAsset and POLend target first, locks the registered PSM pair before any Credit moves,
+     *      then runs POLend's router-restricted credit leg and the fee-adjusted PSM preorder tail.
+     *      Both legs credit `msg.sender`; the router never holds or approves Credit.
+     * @param verseId Launcher and POLend market identifier.
+     * @param creditAmount GenesisCredit amount paid as interest to POLend.
+     * @param reserveToken Registered PSM reserve token (`NATIVE` = address(0)).
+     * @param amountIn Reserve amount swapped through the PSM for the preorder.
+     */
+    function leveragedGenesisWithCreditAndPreorderByPSM(
+        uint256 verseId,
+        uint256 creditAmount,
+        address reserveToken,
+        uint256 amountIn
     ) external payable;
 
     /**

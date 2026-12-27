@@ -7,7 +7,7 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {OutrunRouter} from "../../src/router/OutrunRouter.sol";
 import {OutrunStakingPositionUpgradeable} from "../../src/position/OutrunStakingPositionUpgradeable.sol";
 import {ProxyTestHelper} from "./helpers/ProxyTestHelper.sol";
-import {MockGenesisLauncher, MockPOLend} from "./mocks/LauncherMocks.sol";
+import {MockGenesisLauncher, MockPOLend, ICreditComboProbe} from "./mocks/LauncherMocks.sol";
 import {SPTestDefaults} from "./helpers/SPTestDefaults.sol";
 import {RouterMockSY, RouterMockUAsset} from "./mocks/RouterMocks.sol";
 import {ReentrantTokenMock} from "./mocks/ReentrantTokenMock.sol";
@@ -69,13 +69,23 @@ contract ReenteringAttacker {
     fallback() external {
         address self = address(this);
 
-        bytes[] memory attempts = new bytes[](6);
+        bytes[] memory attempts = new bytes[](8);
         attempts[0] = abi.encodeCall(router.mintSYFromToken, (address(sy), address(token), self, attackAmount, 0));
         attempts[1] = abi.encodeCall(router.redeemSyToToken, (address(sy), self, address(token), 1, 0));
         attempts[2] = abi.encodeCall(router.genesisByPSM, (uAsset, address(token), 1, 1, self));
         attempts[3] = abi.encodeCall(router.genesisBySY, (position, 1, 1, self, 0));
         attempts[4] = abi.encodeCall(router.genesisByToken, (position, address(token), 1, 0, 1, self, 0));
         attempts[5] = abi.encodeCall(router.leveragedGenesisByPSM, (uAsset, address(token), 1, 1, self));
+        attempts[6] = abi.encodeWithSelector(
+            ICreditComboProbe.leveragedGenesisWithCreditAndPreorderByUAsset.selector, uint256(1), uint256(1), uint256(1)
+        );
+        attempts[7] = abi.encodeWithSelector(
+            ICreditComboProbe.leveragedGenesisWithCreditAndPreorderByPSM.selector,
+            uint256(1),
+            uint256(1),
+            address(token),
+            uint256(1)
+        );
 
         for (uint256 i = 0; i < attempts.length; ++i) {
             (bool ok, bytes memory ret) = address(router).call(attempts[i]);
@@ -139,6 +149,14 @@ contract RouterReentrancyGuardUpgradeableTest is Test {
     ///      guard's custom error on every user entry point, while the outer mint still
     ///      delivers SY to the caller.
     function test_MintSYFromTokenBlocksReentrantCall() external {
+        _assertAllEntriesBlocked();
+    }
+
+    function test_CreditCombo_ReentrancyGuard() external {
+        _assertAllEntriesBlocked();
+    }
+
+    function _assertAllEntriesBlocked() internal {
         uint256 amount = 10 ether;
         ReenteringAttacker attacker = new ReenteringAttacker(router, sy, token, address(position), address(uAsset));
         token.mint(address(attacker), amount);

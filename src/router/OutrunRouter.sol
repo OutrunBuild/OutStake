@@ -6,7 +6,6 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IOutrunRouter} from "./interfaces/IOutrunRouter.sol";
 import {IMemeverseLauncher} from "./interfaces/IMemeverseLauncher.sol";
 import {IPOLendGenesis} from "./interfaces/IPOLendGenesis.sol";
-import {IGenesisCreditRegistry} from "./interfaces/IGenesisCreditRegistry.sol";
 import {IPSM} from "../psm/interfaces/IPSM.sol";
 import {IStandardizedYield} from "../yield/interfaces/IStandardizedYield.sol";
 import {IERC20, TokenHelper, NativeAmountMismatch} from "../libraries/TokenHelper.sol";
@@ -237,12 +236,7 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
 
         (uint256 minted, uint256 uAssetBalanceBefore) =
             _psmMintForRouter(psm, uAsset, reserveToken, amountIn, nativeValue);
-        // Same tail discipline as the combined entries' PSM preorder leg (_runPreorderLeg): launcher
-        // amount bound, exact approval, preorder call, strict full-consumption post-condition.
-        GenesisGateLib.requireLauncherAmount(minted);
-        _approveExact(uAsset, memeverseLauncher, minted);
-        IMemeverseLauncher(memeverseLauncher).preorder(verseId, minted, preorderUser);
-        GenesisGateLib.assertFullConsumption(uAsset, memeverseLauncher, uAssetBalanceBefore);
+        _preorderTail(uAsset, verseId, preorderUser, minted, uAssetBalanceBefore);
     }
 
     /// @inheritdoc IOutrunRouter
@@ -272,6 +266,36 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
         address polend_ = _polendMarketGate(verseId, uAsset);
         _runLeveragedGenesisLeg(uAsset, verseId, genesisInput, user, polend_, genesisNative);
         _runPreorderLeg(uAsset, verseId, preorderInput, user, preorderNative);
+    }
+
+    /// @inheritdoc IOutrunRouter
+    function leveragedGenesisWithCreditAndPreorderByUAsset(
+        uint256 verseId,
+        uint256 creditAmount,
+        uint256 preorderAmount
+    ) external nonReentrant {
+        if (creditAmount == 0 || preorderAmount == 0) revert ZeroInput();
+        (address uAsset, address polend_) = _creditTargets(verseId);
+        IPOLendGenesis(polend_).leveragedGenesisWithCreditFor(verseId, creditAmount, msg.sender);
+        _uAssetToLauncher(uAsset, verseId, preorderAmount, msg.sender, true);
+    }
+
+    /// @inheritdoc IOutrunRouter
+    function leveragedGenesisWithCreditAndPreorderByPSM(
+        uint256 verseId,
+        uint256 creditAmount,
+        address reserveToken,
+        uint256 amountIn
+    ) external payable nonReentrant {
+        if (creditAmount == 0 || amountIn == 0) revert ZeroInput();
+        uint256 nativeValue = reserveToken == NATIVE ? amountIn : 0;
+        if (msg.value != nativeValue) revert NativeAmountMismatch();
+        (address uAsset, address polend_) = _creditTargets(verseId);
+        address psm = _registeredPsm(uAsset, reserveToken);
+        IPOLendGenesis(polend_).leveragedGenesisWithCreditFor(verseId, creditAmount, msg.sender);
+        (uint256 minted, uint256 uAssetBalanceBefore) =
+            _psmMintForRouter(psm, uAsset, reserveToken, amountIn, nativeValue);
+        _preorderTail(uAsset, verseId, msg.sender, minted, uAssetBalanceBefore);
     }
 
     /// @inheritdoc IOutrunRouter
@@ -466,7 +490,7 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
      * @notice Validates one leg's `FundInput` against the family-scoped source matrix and the
      *      forced-zero field rules, before any funds move.
      * @dev Source matrix: the preorder leg accepts only `UAsset` and `Psm` on both families; the
-     *      genesis leg rejects `Credit` on the normal family and `Stake` on the leveraged family.
+     *      leveraged genesis leg rejects `Stake`.
      *      Forced-zero fields: `token` may be nonzero only for `Psm` (reserve) and `Stake` (input
      *      token); `sp`, `minSyOut`, and `minUAssetMinted` may be nonzero only for `Stake`.
      * @param f Leg funding instruction under validation.
@@ -480,8 +504,6 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
             }
         } else if (leveragedFamily) {
             if (f.source == FundSource.Stake) revert FundSourceNotAllowed(f.source, true);
-        } else {
-            if (f.source == FundSource.Credit) revert FundSourceNotAllowed(f.source, false);
         }
         if (f.source != FundSource.Psm && f.source != FundSource.Stake && f.token != address(0)) {
             revert FundFieldMustBeZero(f.source);
@@ -561,14 +583,7 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
      *      under the strict full-consumption post-condition, mirroring `leveragedGenesisByPSM`'s
      *      tail. The PSM-funded branch mints through the registered PSM and keeps that same
      *      explicit tail (it does not reuse `_genesisTail`, whose consumer is hardcoded to
-     *      `launcher.genesis`). The credit-funded branch resolves the family's credit token
-     *      through the POLend-registered factory (`IGenesisCreditRegistry(...).creditOf(uAsset)`,
-     *      the deterministic per-uAsset derivation in production); a zero resolution reverts
-     *      `NoCreditForUAsset` before any pull, then the pull / exact-approve /
-     *      `leveragedGenesisWithCredit` / full-consumption sequence runs with the same discipline
-     *      as the uAsset branch. The router approves the factory-resolved token while POLend's
-     *      hot path pulls its own cached market token, so a factory/cache divergence surfaces as
-     *      POLend's own transfer failure (fail-closed) instead of leaving a residual.
+     *      `launcher.genesis`). Credit combinations use their dedicated entrypoints.
      * @param uAsset The verse's uAsset resolved by the preamble.
      * @param verseId POLend market identifier the interest is booked against.
      * @param f Genesis-leg funding instruction (already validated by the preamble).
@@ -592,24 +607,13 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
             _approveExact(uAsset, polend_, f.amount);
             IPOLendGenesis(polend_).leveragedGenesis(verseId, f.amount, user);
             GenesisGateLib.assertFullConsumption(uAsset, polend_, baseline);
-        } else if (f.source == FundSource.Psm) {
+        } else {
             (uint256 minted, uint256 baseline) =
                 _psmMintForRouter(_registeredPsm(uAsset, f.token), uAsset, f.token, f.amount, nativeValueIn);
             GenesisGateLib.requireLauncherAmount(minted);
             _approveExact(uAsset, polend_, minted);
             IPOLendGenesis(polend_).leveragedGenesis(verseId, minted, user);
             GenesisGateLib.assertFullConsumption(uAsset, polend_, baseline);
-        } else {
-            // Credit leg: the credit token resolves deterministically from POLend's factory
-            // (CREATE3 keyed by uAsset); the exact-approve and full-consumption assertion follow
-            // the same discipline as the uAsset leg.
-            address credit = IGenesisCreditRegistry(IPOLendGenesis(polend_).creditFactory()).creditOf(uAsset);
-            if (credit == address(0)) revert NoCreditForUAsset(uAsset);
-            uint256 baseline = IERC20(credit).balanceOf(address(this));
-            _transferFrom(IERC20(credit), msg.sender, address(this), f.amount);
-            _approveExact(credit, polend_, f.amount);
-            IPOLendGenesis(polend_).leveragedGenesisWithCredit(verseId, f.amount, user);
-            GenesisGateLib.assertFullConsumption(credit, polend_, baseline);
         }
     }
 
@@ -634,11 +638,27 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
         } else {
             (uint256 minted, uint256 baseline) =
                 _psmMintForRouter(_registeredPsm(uAsset, f.token), uAsset, f.token, f.amount, nativeValueIn);
-            GenesisGateLib.requireLauncherAmount(minted);
-            _approveExact(uAsset, memeverseLauncher, minted);
-            IMemeverseLauncher(memeverseLauncher).preorder(verseId, minted, user);
-            GenesisGateLib.assertFullConsumption(uAsset, memeverseLauncher, baseline);
+            _preorderTail(uAsset, verseId, user, minted, baseline);
         }
+    }
+
+    /**
+     * @notice Consumer tail shared by PSM-backed preorder paths.
+     * @dev Applies the launcher-domain uint128 bound before granting approval, then enforces exact
+     *      approval, the preorder call, and full balance/allowance consumption against the pre-mint
+     *      baseline.
+     * @param uAsset Universal asset minted for the preorder.
+     * @param verseId Launcher-assigned identifier for the target verse.
+     * @param user User credited for the preorder participation.
+     * @param minted uAsset amount minted to the router.
+     * @param baseline Router uAsset balance before the PSM mint.
+     */
+    function _preorderTail(address uAsset, uint256 verseId, address user, uint256 minted, uint256 baseline) internal {
+        address launcher = memeverseLauncher;
+        GenesisGateLib.requireLauncherAmount(minted);
+        _approveExact(uAsset, launcher, minted);
+        IMemeverseLauncher(launcher).preorder(verseId, minted, user);
+        GenesisGateLib.assertFullConsumption(uAsset, launcher, baseline);
     }
 
     /**
@@ -765,6 +785,25 @@ contract OutrunRouter is IOutrunRouter, TokenHelper, Ownable {
         if (polend_ == address(0)) revert PolendNotSet();
         address marketUAsset = IPOLendGenesis(polend_).marketUAsset(verseId);
         if (marketUAsset != uAsset) revert PolendMarketUAssetMismatch(verseId, uAsset, marketUAsset);
+    }
+
+    /**
+     * @notice Resolves and validates the targets shared by the dedicated Credit combination entries.
+     * @dev Reads the verse uAsset through the configured launcher (zero read reverts ZeroInput, while
+     *      launcher errors propagate), applies `_polendMarketGate`, then requires POLend's launcher
+     *      binding to match the router's launcher before any Credit or preorder asset can move.
+     * @param verseId Launcher and POLend market identifier.
+     * @return uAsset Verse uAsset resolved through the launcher.
+     * @return polend_ Configured POLend target with matching market and launcher bindings.
+     */
+    function _creditTargets(uint256 verseId) internal view returns (address uAsset, address polend_) {
+        uAsset = IMemeverseLauncher(memeverseLauncher).getUAssetByVerseId(verseId);
+        if (uAsset == address(0)) revert ZeroInput();
+        polend_ = _polendMarketGate(verseId, uAsset);
+        address polendLauncher = IPOLendGenesis(polend_).launcher();
+        if (polendLauncher != memeverseLauncher) {
+            revert CreditLauncherMismatch(memeverseLauncher, polendLauncher);
+        }
     }
 
     function _requireTrustedSY(address SY) internal view {

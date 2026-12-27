@@ -1,12 +1,12 @@
 # OutStake Router And User Flows
 
-> 状态：现行行为规格，已落地（genesis 双路径三入口：路径 A 维持 router 侧 PSM 门 `genesisByPSM` 与 `psmForUAsset` registry；路径 B（CDP 门）为薄转发便利层——`genesisByToken`（token 计价正门）/ `genesisBySY` 转发至 SP 原生物理门 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis`（v1 唯一铸造入口、面值/价值平价铸出），全额消费断言为 SP 侧原生）。自由质押路径（`stakeFromToken`/`stakeFromSY`）随 v1 genesis-only 决策删除（pre-deployment ABI break 免费，禁用 flag 方案否决——不留死代码）。另有双门之外的杠杆创世门 `OutrunRouter.sol::leveragedGenesisByPSM`（reserve 经 PSM 面值铸 uAsset 后全额作为利息交 Memeverse 侧 POLend 杠杆创世），独立成节见「杠杆创世门」；双组合参与入口 `OutrunRouter.sol::genesisAndPreorder`（普通族）/ `OutrunRouter.sol::leveragedGenesisAndPreorder`（杠杆族）以单笔原子调用完成创世腿+预购腿（见「组合参与入口（创世+预购）」节）。position 侧语义真源为 `docs/spec/position/accounting.md`，PSM 侧为 `docs/spec/psm/peg-stability-module.md`。
+> 状态：现行行为规格，已落地（genesis 双路径三入口：路径 A 维持 router 侧 PSM 门 `genesisByPSM` 与 `psmForUAsset` registry；路径 B（CDP 门）为薄转发便利层——`genesisByToken`（token 计价正门）/ `genesisBySY` 转发至 SP 原生物理门 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis`（v1 唯一铸造入口、面值/价值平价铸出），全额消费断言为 SP 侧原生）。自由质押路径（`stakeFromToken`/`stakeFromSY`）随 v1 genesis-only 决策删除（pre-deployment ABI break 免费，禁用 flag 方案否决——不留死代码）。另有双门之外的杠杆创世门 `OutrunRouter.sol::leveragedGenesisByPSM`（reserve 经 PSM 面值铸 uAsset 后全额作为利息交 Memeverse 侧 POLend 杠杆创世），独立成节见「杠杆创世门」；单腿预购见 `OutrunRouter.sol::preorderByPSM`。两个 Credit 专用组合入口及两个通用组合入口 `OutrunRouter.sol::genesisAndPreorder`（普通族）/ `OutrunRouter.sol::leveragedGenesisAndPreorder`（杠杆族）以单笔原子调用完成创世腿+预购腿（见「组合参与入口（创世+预购）」节）。position 侧语义真源为 `docs/spec/position/accounting.md`，PSM 侧为 `docs/spec/psm/peg-stability-module.md`。
 
 > 现状：单实例单储备已落地（三实例 + (uAsset, reserveToken) 配对绑定），详见下文各节。
 
 ## 1. 文档目的
 
-本文档整理 `OutrunRouter` 与 `OutrunStakingPositionUpgradeable`、`OutrunPSMUpgradeable` 的用户流程：token / native 与 `SY` 的双向兑换、genesis 双路径（PSM 门 / CDP 门）、双门之外的杠杆创世门（`OutrunRouter.sol::leveragedGenesisByPSM`，见「杠杆创世门」节）、组合参与入口（创世+预购双入口，见「组合参与入口（创世+预购）」节）与 preview 语义。本文为 OutrunRouter 域规范：规范规则为批准的 Product Truth；带代码锚点的已验证事实声明按 `docs/ARCHITECTURE.md §4.2` 以锚点校验派生状态；未标注的目标态以对应模块 spec 为准。
+本文档整理 `OutrunRouter` 与 `OutrunStakingPositionUpgradeable`、`OutrunPSMUpgradeable` 的用户流程：token / native 与 `SY` 的双向兑换、genesis 双路径（PSM 门 / CDP 门）、双门之外的杠杆创世门（`OutrunRouter.sol::leveragedGenesisByPSM`，见「杠杆创世门」节）、组合参与入口（创世+预购，含两种 Credit 专用路径，见「组合参与入口（创世+预购）」节）与 preview 语义。本文为 OutrunRouter 域规范：规范规则为批准的 Product Truth；带代码锚点的已验证事实声明按 `docs/ARCHITECTURE.md §4.2` 以锚点校验派生状态；未标注的目标态以对应模块 spec 为准。
 
 ## 1.1 Upgradeable readiness
 
@@ -29,20 +29,20 @@
 - `OutrunRouter.sol::setTrustedSP(SP, address(0))` 用于撤销配对；`OutrunRouter.sol::setTrustedSY(SY, false)` 只撤销 SY 信任，不会自动清零已有的 SP mapping，但后续调用会因 SY 不再 trusted 而失败，因此应显式撤销 pair 并核对 getter / event。
 - 撤销 SY 或配对只影响后续 router 入口，已完成的 position、uAsset debt 和 SY share state 不受影响。
 - `OutrunRouter.sol::sweep(token,to,amount)` 为 owner-only 脱困回收，`onlyOwner nonReentrant`，零地址回退 `SweepZeroAddress`、零额回退 `SweepZeroAmount`，经 `TokenHelper._transferOut` 支持 `NATIVE` sentinel（`address(0)`）的 ERC20/native 转出并发 `Sweep(token,to,amount)` 事件；无 yield-token/SY-share blocklist 为有意设计——路由器本身不托管背书资产，除单笔交易内 `_mintSY` / SY 拉款到 `SP.stakeForGenesis` 消费之间的瞬态 SY 余额，以及 genesis 路径 A 中 `IPSM.mint` 向 router 铸 `uAsset` 到 launcher `transferFrom` 拉取之间的瞬态 `uAsset` 余额（上界约单笔交易量，非全池；路径 B 薄转发下 router 不持有瞬态 `uAsset`）外，router 还可能持有第三方直接转入的无背书 token/`uAsset` dust（ERC20 transfer 无准入限制）；此类 dust 不进入 genesis 后置断言域（断言以本次交易铸出前快照为基线，见 §7.3），由 owner 经 `OutrunRouter.sol::sweep` 回收；该能力随注册表持续 live，由 `Ownable`（产品外 multisig）管控，不随主网上线移除。
-- router 的 8 个用户状态变更入口（`mintSYFromToken`/`redeemSyToToken`/`genesisByPSM`/`genesisByToken`/`genesisBySY`/`leveragedGenesisByPSM`/`genesisAndPreorder`/`leveragedGenesisAndPreorder`）均挂 `nonReentrant`（transient guard，经 `TokenHelper` 继承 `ReentrancyGuardTransient`）：在 `_transferIn` 拉款回调、`SY.deposit`、`IPSM.mint`、`SP.stakeForGenesis`、`launcher.genesis`（A 门 router 直调；B 门该调用发生在 SP 内部；组合入口预购腿另经 `launcher.preorder`）、`polend.leveragedGenesis`（杠杆创世门；组合入口 credit 腿另经 `polend.leveragedGenesisWithCredit`）等外部调用窗口内，对 router 任一入口的重入以 `ReentrancyGuardReentrantCall` 回退。该防护与 SY/SP/PSM 侧各自的 `nonReentrant` 相互独立（transient slot 按合约实例隔离），与 `OutrunRouter.sol::sweep` 的 guard 同源；router 入口自身的原子性仍由 EVM 同交易回滚语义保证，guard 提供的是重入隔离而非原子性。
+- router 的 11 个用户状态变更入口（`mintSYFromToken`/`redeemSyToToken`/`genesisByPSM`/`genesisByToken`/`genesisBySY`/`leveragedGenesisByPSM`/`preorderByPSM`/`genesisAndPreorder`/`leveragedGenesisAndPreorder`，加上 `leveragedGenesisWithCreditAndPreorderByUAsset`/`leveragedGenesisWithCreditAndPreorderByPSM`）均挂 `nonReentrant`（transient guard，经 `TokenHelper` 继承 `ReentrancyGuardTransient`）：在 `_transferIn` 拉款回调、`SY.deposit`、`IPSM.mint`、`SP.stakeForGenesis`、`launcher.genesis`（A 门 router 直调；B 门该调用发生在 SP 内部；组合入口预购腿另经 `launcher.preorder`）、`polend.leveragedGenesis`（杠杆创世门；Credit 专用入口另经 `polend.leveragedGenesisWithCreditFor`）等外部调用窗口内，对 router 任一入口的重入以 `ReentrancyGuardReentrantCall` 回退。该防护与 SY/SP/PSM 侧各自的 `nonReentrant` 相互独立（transient slot 按合约实例隔离），与 `OutrunRouter.sol::sweep` 的 guard 同源；router 入口自身的原子性仍由 EVM 同交易回滚语义保证，guard 提供的是重入隔离而非原子性。
 - 当前 registry setter 与 `sweep` 为持续 live 的动态注册表能力：部署后先注册首批 SY/SP/PSM 并核对 getter/事件，后续运行期仍可经 `OutrunRouter.sol::setTrustedSY`/`setTrustedSP`/`setPsmForUAsset`/`sweep` 动态新增、撤销或救援，均由 `Ownable`（产品外 multisig）管控，产品合约内不设 `TimelockController`；`OutrunRouter.sol::setMemeverseLauncher` 不在该 live 集合内——生产 launcher 冻结为 immutable（仅经 constructor 布线，换 launcher 即重部署 router），该 setter 仅部署/测试期可变（见 §7.4）；治理与监控见 `docs/spec/access-control.md`。
 - `OutrunRouter.sol::polend` 为 Memeverse 侧 POLend（杠杆创世）合约地址登记，配置模式镜像 launcher：`OutrunRouter.sol::setPolend(polend)` 为 owner-only setter（部署/测试期 live），不做零地址与链上代码校验（allowlisting 为 owner 治理职责，EOA 配错不在配置期回退，失败留待使用期 fail-closed），成功时发出 `IOutrunRouter.sol::SetPolend(oldPolend, newPolend)` 事件并经 `OutrunRouter.sol::polend` 读取核对；运行期 fail-closed——`polend == address(0)` 时杠杆创世门以 `IOutrunRouter.sol::PolendNotSet()` 回退（见「杠杆创世门」节）。生产冻结为 immutable、仅经 constructor 布线（换 POLend 即重部署 router），生产删除该 setter（`OutrunTODO` 标记约定）；`OutrunRouter.sol::setMemeverseLauncher` 同批补同款 `OutrunTODO` 标记（行为不变，见 §7.4）。
 
-#### 1.2.1 PSM registry（路径 A 与杠杆创世门配对寻址，现状即配对三参登记）
+#### 1.2.1 PSM registry（创世与预购共用配对寻址）
 
-- `OutrunRouter.sol::setPsmForUAsset(uAsset, reserveToken, psm)` 由 owner 按 (uAsset, reserveToken) 配对登记 PSM，供路径 A genesis 与杠杆创世门寻址（现状即配对三参登记）；撤销传 `psm == address(0)`（只阻断该配对）。
+- `OutrunRouter.sol::setPsmForUAsset(uAsset, reserveToken, psm)` 由 owner 按 (uAsset, reserveToken) 配对登记 PSM，供路径 A、杠杆创世、单腿预购及各组合入口的 Psm 腿寻址（现状即配对三参登记）；撤销传 `psm == address(0)`（只阻断该配对）。
 - 登记校验（对齐 `setTrustedSP` 风格，全部在写入前执行）：
   - `uAsset == address(0)` 拒绝（回退 `UntrustedRouterTarget(address(0))`）。
   - 非零 `psm` 不做显式链上代码门校验（移除的显式门不再回退，allowlisting 为 owner 治理职责），但必须同时满足双绑定：`IPSM(psm).uAsset() == uAsset` 且 `IPSM(psm).reserveToken() == reserveToken`——对无代码地址任一绑定读取本身以底层调用/解码错误回退（非绑定 mismatch 错误）；uAsset 绑定不一致回退 `IOutrunRouter.sol::PsmBindingMismatch(psm, uAsset, actualUAsset)`（镜像 `RouterTargetMismatch` 的三方载荷形态），储备绑定不一致回退 `PsmReserveMismatch(psm, reserveToken, actualReserveToken)`（与 `PsmBindingMismatch(psm, uAsset, actualUAsset)` 三方载荷风格对称）。
   - 信任边界：`IPSM` 暴露 `uAsset()` 与 `reserveToken()` getter（现状），且两绑定在 `OutrunPSMUpgradeable.sol::initialize` 后均无 setter（namespaced storage 跨升级存活），登记期一致性检查因此是稳定的；router 不校验 PSM 的费率——那些由 PSM 侧自身入口校验（`docs/spec/psm/peg-stability-module.md`）。
 - 配置成功后可通过 `OutrunRouter.sol::psmForUAsset(uAsset, reserveToken)` 读取当前值（现状即配对读取），并核对 `IOutrunRouter.sol::PsmForUAssetUpdated(address indexed uAsset, address indexed reserveToken, address indexed psm)` 事件。
-- 运行期（`OutrunRouter.sol::genesisByPSM` / `OutrunRouter.sol::leveragedGenesisByPSM`，共享 `OutrunRouter.sol::_registeredPsm`）：`genesisByPSM` 签名不变，两入口按配对查表——查表为零回退具名错误 `IOutrunRouter.sol::UnregisteredPsm(uAsset, reserveToken)`；且对齐 SP 路径的复读风格，每次调用重读 `IPSM(psm).uAsset()` 与 `IPSM(psm).reserveToken()` 同登记 key 双比对，任一漂移回退对应绑定 mismatch 错误（`PsmBindingMismatch(psm, uAsset, actualUAsset)` / `PsmReserveMismatch(psm, reserveToken, actualReserveToken)`；成本两次 staticcall；绑定虽不可变，复读使两类 registry 的防漂移语义一致；对无代码地址的复读以底层调用/解码错误回退，非绑定 mismatch 错误）。
-- 撤销 `setPsmForUAsset(uAsset, reserveToken, address(0))` 只影响该配对后续 `OutrunRouter.sol::genesisByPSM` / `OutrunRouter.sol::leveragedGenesisByPSM` 调用（两入口共享同一配对查表，均回退 `IOutrunRouter.sol::UnregisteredPsm`），不回滚已完成的兑换或 genesis 流，不影响其它配对。
+- 运行期所有 Psm 腿共享 `OutrunRouter.sol::_registeredPsm`，按配对查表——查表为零回退具名错误 `IOutrunRouter.sol::UnregisteredPsm(uAsset, reserveToken)`；且对齐 SP 路径的复读风格，每次调用重读 `IPSM(psm).uAsset()` 与 `IPSM(psm).reserveToken()` 同登记 key 双比对，任一漂移回退对应绑定 mismatch 错误（`PsmBindingMismatch(psm, uAsset, actualUAsset)` / `PsmReserveMismatch(psm, reserveToken, actualReserveToken)`；成本两次 staticcall；绑定虽不可变，复读使两类 registry 的防漂移语义一致；对无代码地址的复读以底层调用/解码错误回退，非绑定 mismatch 错误）。
+- 撤销 `setPsmForUAsset(uAsset, reserveToken, address(0))` 只影响后续使用该配对的 Psm 腿（均回退 `IOutrunRouter.sol::UnregisteredPsm`），不回滚已完成的兑换或 genesis 流，不影响其它配对。
 - 该 registry 不影响 SY/SP 白名单语义；路径 A 不读取 `trustedSY`/`trustedSYForSP`。
 
 ## 2. token / native -> SY
@@ -221,27 +221,33 @@ SP 侧语义（完整规格见 `docs/spec/position/accounting.md` §3.1 与 `doc
 设计要点：
 
 - 无滑点参数：两段定价均为固定数学——PSM 面值 1:1 减 `tin`（零 oracle、零池、零时间依赖，同 §7.1 立场）；`interestRate` 在 Memeverse 侧 `registerLendMarket` 时快照进 market 且无 per-market setter，`borrowed = interestAmount × 1e18 / interestRate` 确定，不存在 sandwich 可利用的价差面。利息额（= PSM 铸出额）的报价由 `IPSM.quoteMint(amountIn)` 恒等给出（同 §7.1/§8 路径 A 口径，含 dust 零输出与超 stockCap headroom 域的限定，见 §7.1），`borrowedAmount` 以 POLend 返回值为单一真源、集成方免重算 rate。治理参数（`tin`、`interestRate`）与 cap（`stockCap`、verse `debtCap`）属 fail-closed 边界，非滑点面。
-- 无 uint128 边界：POLend 的 `interestAmount` 参数为 uint256（不同于 launcher 域的 uint128），router 侧无 uint128 域 `InvalidParam` 守卫、不截断转发（对 `polend` 的 uAsset 精确 approve 仍拒绝 `type(uint256).max` 无限额语义，见 §7.6）。对比：组合参与入口的 uAsset 计价腿（UAsset 来源与 Psm 来源的 mint 输出）在调用前施加 `GenesisGateLib.requireLauncherAmount` 的 uint128 数值上界，Credit 来源腿无此界（credit 不达 launcher；见「组合参与入口（创世+预购）」节），与本门无 uint128 域守卫的姿态不同。
+- 无 uint128 边界：POLend 的 `interestAmount` 参数为 uint256（不同于 launcher 域的 uint128），router 侧无 uint128 域 `InvalidParam` 守卫、不截断转发（对 `polend` 的 uAsset 精确 approve 仍拒绝 `type(uint256).max` 无限额语义，见 §7.6）。对比：组合参与入口的 uAsset 计价腿（UAsset 来源与 Psm 来源的 mint 输出）在调用前施加 `GenesisGateLib.requireLauncherAmount` 的 uint128 数值上界，Credit 专用入口的 `creditAmount` 无此界（见「Credit 专用组合入口」节），与本门无 uint128 域守卫的姿态不同。
 - 事件面：router 不发自有事件（沿用现状），轨迹为 `IPSM.sol::SwapMintForUAsset(reserveToken, to = router, amountIn, amountOut, feeIn)` + Memeverse 侧 `LeveragedGenesis(verseId, payer = router, user = genesisUser, interestAmount)` 四字段事件 + uAsset 的 ERC20 `Transfer`（零地址 -> router 随 reserveMint；router -> polend 随 POLend 拉取）。
 - 错误面补充：`polend` 非零但无代码（EOA 误配）时 `marketUAsset(verseId)` 的 staticcall 以底层调用/解码错误回退、非具名错误（对齐 §1.2.1 复读条款惯例），不做 code-size 检查（allowlisting 为 owner 治理职责）。
 - 重入隔离：入口挂 `nonReentrant`（transient guard，§1.2），覆盖 `_transferIn` 拉款回调、PSM mint 与 `polend.leveragedGenesis` 外部调用窗口；POLend 入口自带 `whenNotPaused` 与自身 guard，与 router 侧 guard 相互独立（transient slot 按合约实例隔离，同 §7.3）。任一环节失败整笔回滚（含 PSM 侧净铸出台账与储备转移），router 无跨交易状态、失败后无需清理。
 
-### 组合参与入口（创世+预购）：`genesisAndPreorder` / `leveragedGenesisAndPreorder`
+### 单腿预购
 
-> 状态：现行行为规格，已落地（`IMemeverseLauncher` uint256 ABI 对齐与 `preorder`/`getUAssetByVerseId`、`IGenesisCreditRegistry` 接口、native 原语参数化均已随组合参与入口落地）。
+`OutrunRouter.sol::preorderByPSM(address uAsset, address reserveToken, uint256 amountIn, uint256 verseId, address preorderUser)` 为 `payable nonReentrant`，无返回值。调用者支付储备，预购记给 `preorderUser`。Router 原样转发 `verseId`，不执行创世或开仓。
 
-双入口把「参与（杠杆）创世」与「参与预购」收敛为单笔原子调用：`OutrunRouter.sol::genesisAndPreorder(verseId, genesisInput, preorderInput, user)`（普通族，`payable nonReentrant`）与 `OutrunRouter.sol::leveragedGenesisAndPreorder(verseId, genesisInput, preorderInput, user)`（杠杆族，`payable nonReentrant`）。单腿参与继续使用现有单腿入口。
+资金移动前须通过 §1.2.1 的配对及双绑定校验，`preorderUser` 为零回退 `ZeroInput`。原生币要求 `msg.value == amountIn`，ERC20 要求 `msg.value == 0` 并由调用者事先授权 Router。携值不符回退 `NativeAmountMismatch`。Router 按 `amountIn` 铸出 uAsset，以扣 `tin` 后的实际铸出额预购，无滑点下限。`_preorderTail` 在精确授权 Launcher 前检查铸出额不超过 `type(uint128).max`（`InvalidParam`），调用 `preorder(verseId, minted, preorderUser)` 后断言 Router 的 uAsset 余额回到铸出前基线且对 Launcher 的授权归零，否则回退 `GenesisUAssetNotConsumed`。
 
-**API 与强制零字段**：两腿各以单一 `FundInput` 结构体描述（Pendle router `TokenInput` 式角色命名，不为两个流程位置各造一套结构体），子集约束运行时校验——`FundSource source`（枚举 {UAsset, Psm, Stake, Credit}）、`address token`（Psm 腿为 reserve、Stake 腿为 tokenIn，其余必须 `address(0)`）、`uint256 amount`（UAsset 来源为 uAsset 单位、Credit 来源为 credit 单位）、`address sp`（Stake 专用，其余必须 `address(0)`）、`uint256 minSyOut` 与 `uint256 minUAssetMinted`（Stake 专用，其余必须 0）。不适用字段强制零、不静默忽略——违规回退 `IOutrunRouter.sol::FundFieldMustBeZero(FundSource source)`，前端编码错误 fail-closed。
+### 组合参与入口（创世+预购）
+
+#### 通用组合入口
+
+两个通用入口把「参与（杠杆）创世」与「参与预购」收敛为单笔原子调用：`OutrunRouter.sol::genesisAndPreorder(verseId, genesisInput, preorderInput, user)`（普通族，`payable nonReentrant`）与 `OutrunRouter.sol::leveragedGenesisAndPreorder(verseId, genesisInput, preorderInput, user)`（杠杆族，`payable nonReentrant`）。单腿参与继续使用现有单腿入口。
+
+**API 与强制零字段**：两腿各以单一 `FundInput` 结构体描述（Pendle router `TokenInput` 式角色命名，不为两个流程位置各造一套结构体），子集约束运行时校验——`FundSource source`（枚举 `UAsset = 0`、`Psm = 1`、`Stake = 2`）、`address token`（Psm 腿为 reserve、Stake 腿为 tokenIn，其余必须 `address(0)`）、`uint256 amount`（各来源均按输入资产单位计量）、`address sp`（Stake 专用，其余必须 `address(0)`）、`uint256 minSyOut` 与 `uint256 minUAssetMinted`（Stake 专用，其余必须 0）。不适用字段强制零、不静默忽略——违规回退 `IOutrunRouter.sol::FundFieldMustBeZero(FundSource source)`，前端编码错误 fail-closed。
 
 **族矩阵**（违规回退 `IOutrunRouter.sol::FundSourceNotAllowed(FundSource source, bool leveragedFamily)`）：
 
 | 腿 | 普通族（`genesisAndPreorder`） | 杠杆族（`leveragedGenesisAndPreorder`） |
 | --- | --- | --- |
-| 创世腿 | {UAsset, Psm, Stake} | {UAsset, Psm, Credit} |
+| 创世腿 | {UAsset, Psm, Stake} | {UAsset, Psm} |
 | 预购腿 | {UAsset, Psm} | {UAsset, Psm} |
 
-Credit 仅存在于杠杆族、Stake 仅存在于普通族、预购腿无 Stake/Credit；两腿金额均须 > 0、`user != address(0)`。
+普通族 6 种组合，杠杆族 4 种。Stake 仅可用于普通创世。两腿金额均须 > 0、`user != address(0)`。两入口的 tuple ABI 与现有三个枚举值不变。任一腿传入旧 `source = 3` 都会在 ABI 解码时以空数据回退，先于函数体校验。旧调用须改用下方 Credit 专用入口。
 
 **执行序固定创世腿→预购腿**：普通创世计入 `totalNormalFunds`、杠杆创世计入 `getTotalLeveragedDebt`，两者都是预购容量基数（`previewPreorderCapacity`）；先创世后预购保证本交易自身的创世贡献即时扩大本交易的预购容量，消除两笔独立交易之间预购容量被他人抢占的竞态。任一腿 revert 则整笔回滚（原子性，EVM 同交易回滚语义）。
 
@@ -258,13 +264,31 @@ Credit 仅存在于杠杆族、Stake 仅存在于普通族、预购腿无 Stake/
 - UAsset 腿（两族创世腿 / 预购腿）：`GenesisGateLib.requireLauncherAmount(amount)`（uint128 数值上界，approve 前置）→ 从 `msg.sender` 拉取 uAsset（基线为拉取前 router 余额）→ 精确 approve 后按腿调用——普通族创世腿 `IMemeverseLauncher.genesis(verseId, amount, user)`、预购腿 `IMemeverseLauncher.preorder(verseId, amount, user)`、杠杆族创世腿 `IPOLendGenesis.leveragedGenesis(verseId, amount, user)` → `GenesisGateLib.assertFullConsumption` 收尾。
 - Psm 腿（两族创世腿 / 预购腿）：`OutrunRouter.sol::_registeredPsm(uAsset, token)` 配对查表 + uAsset/reserve 双绑定复读（§1.2.1）→ mint 到 router（基线为 mint 前 uAsset 余额）→ 同 UAsset 腿尾段（消费目标按腿而定）。实际预购额 = 扣 `tin` 后 mint 出的 uAsset 数量——`IPSM.quoteMint` 纯函数确定性、与执行恒等，无滑点参数（`tin` 为 owner 可调，前端展示用 `quoteMint`，执行以 mint 结果为准）。
 - Stake 腿（仅普通族创世腿）：`OutrunRouter.sol::_trustedSYWithLauncherParity(sp)` 注册表门（trustedSYForSP + `SP.SY()` 复读 + launcher 对齐，§7.2 表第 1-2 行）；Stake 腿在 SY 解析后、任何拉取前绑定 SP 的 uAsset 家族与入口解析的 verse uAsset 一致（`IOutrunStakeManager(f.sp).uAsset() == uAsset`，失配 revert `RouterTargetMismatch`——错误形参沿 SP/SY 命名，此处载荷为 (SP, verse uAsset, SP uAsset)）；`token == SP 的 canonical SY` 时按 SY 单位直充（等价 `genesisBySY`，不经 `SY.deposit` / `minSyOut`——直充子路径 `minSyOut` 允许非零但被忽略，为 FundInput 唯一明示的静默忽略例外：量语义按 SY 单位已确定，无 deposit 换算），否则经 `SY.deposit` 换 SY（等价 `genesisByToken` 头部，`minSyOut` 下限生效）；随后 `OutrunRouter.sol::_forwardGenesisToSP` 薄转发 `SP.stakeForGenesis`（`minUAssetMinted` 两级下限保留，同 §7.2.1）——SP 侧自带「铸 uAsset → approve launcher → genesis → 全额消费断言」，router 不经手 uAsset（SP 腿沿用 SP 侧断言）。
-- Credit 腿（仅杠杆族创世腿）：`credit = IGenesisCreditRegistry(IPOLendGenesis(polend).creditFactory()).creditOf(uAsset)` 确定性解析，零值回退 `IOutrunRouter.sol::NoCreditForUAsset(uAsset)`（该 uAsset 无 credit 合约）；基线为 router credit 余额，拉取后精确 approve polend → `IPOLendGenesis.leveragedGenesisWithCredit(verseId, amount, user)`，`GenesisGateLib.assertFullConsumption(credit, polend, baseline)` 收尾（该库断言对任意 ERC20 通用，直接复用）；18-dec 校验由 POLend 冷路径自带，router 不重复。credit 换绑时序：factory 换绑后 POLend 市场缓存的 `creditToken` 与 router 解析结果不一致时，POLend 热路径按缓存 token `safeTransferFrom`（router 对该 token 零 allowance）在 POLend 内整笔回滚（fail-closed），router 侧消费断言仅作残留兜底。POLend 的 `creditFactory()` 返回零地址或无代码地址时，`creditOf` 解析以底层解码错误整笔回滚（fail-closed）——与 §1.2.1 无代码 target 复读条款的既有惯例一致。
 
-**错误面**：复用 `ZeroInput`、`InvalidParam`、`UntrustedRouterTarget`、`UnregisteredPsm`、`PsmBindingMismatch`、`PsmReserveMismatch`、`GenesisLauncherMismatch`、`PolendNotSet`、`PolendMarketUAssetMismatch`、`NativeAmountMismatch`；新增 `IOutrunRouter.sol::FundSourceNotAllowed(FundSource, bool)`（族矩阵违规）、`IOutrunRouter.sol::FundFieldMustBeZero(FundSource)`（强制零字段违规）、`IOutrunRouter.sol::NoCreditForUAsset(address)`（credit 缺失，与 POLend 同名错误语义对齐）。
+**错误面**：复用 `ZeroInput`、`InvalidParam`、`UntrustedRouterTarget`、`UnregisteredPsm`、`PsmBindingMismatch`、`PsmReserveMismatch`、`GenesisLauncherMismatch`、`PolendNotSet`、`PolendMarketUAssetMismatch`、`NativeAmountMismatch`；新增 `IOutrunRouter.sol::FundSourceNotAllowed(FundSource, bool)`（族矩阵违规）、`IOutrunRouter.sol::FundFieldMustBeZero(FundSource)`（强制零字段违规）。
 
 **滑点边界**：PSM 腿与预购腿无下限参数（PSM 1:1 面值、`quoteMint` 纯函数确定性，同 §7.1 立场）；Stake 腿保留 `minSyOut` + `minUAssetMinted` 两级下限（与 `genesisByToken` 一致，零值均为无保护透传，§8）。
 
-**事件面**：router 不发新增事件——底层 `IPSM.sol::SwapMintForUAsset`、`IOutrunStakeManager.sol::Stake`/`StakeForGenesis`、launcher 侧 `Genesis`/`Preorder`、Memeverse 侧 `LeveragedGenesis`（含 `leveragedGenesisWithCredit` 变体）事件族已完整覆盖索引需求，与现有入口风格一致。
+**事件面**：router 不发新增事件——底层 `IPSM.sol::SwapMintForUAsset`、`IOutrunStakeManager.sol::Stake`/`StakeForGenesis`、launcher 侧 `Genesis`/`Preorder`、Memeverse 侧 `LeveragedGenesis`事件族已完整覆盖索引需求，与现有入口风格一致。
+
+#### Credit 专用组合入口
+
+两个入口均为 `external nonReentrant`，无返回值。创世和预购都只记给 `msg.sender`，无代付或另指定受益人的参数。用户将市场适用的 GenesisCredit 授权给 POLend，由 POLend 直接从用户扣券。Router 不查询 Credit factory，不接收、转移或授权 Credit。
+
+| 入口 | 创世资金 | 预购资金与授权 | Launcher 收到的 uAsset |
+| --- | --- | --- | --- |
+| `leveragedGenesisWithCreditAndPreorderByUAsset(uint256 verseId, uint256 creditAmount, uint256 preorderAmount)` | 用户 → POLend，`creditAmount` | 用户授权 Router 拉取 verse 的 uAsset | `preorderAmount` |
+| `leveragedGenesisWithCreditAndPreorderByPSM(uint256 verseId, uint256 creditAmount, address reserveToken, uint256 amountIn)`（payable） | 用户 → POLend，`creditAmount` | ERC20 储备授权 Router 或随调用支付原生币，经配对 PSM 铸给 Router | 本次 `mint` 扣 `tin` 后的实际铸出额 |
+
+入口按以下顺序校验和执行，任一步失败均原样向上回退。
+
+1. uAsset 入口为 nonpayable，携值由 ABI 分发器拒绝。进入函数体后，任一金额为零均先回退 `ZeroInput()`。PSM 入口再检查 `reserveToken == address(0)` 时 `msg.value == amountIn`，否则 `msg.value == 0`，不符回退 `NativeAmountMismatch()`。
+2. `_creditTargets(verseId)` 先从 `memeverseLauncher.getUAssetByVerseId(verseId)` 解析 uAsset，零值回退 `ZeroInput()`。再依次检查 POLend 非零（`PolendNotSet`）、`marketUAsset(verseId)` 与上述 uAsset 一致（`PolendMarketUAssetMismatch`）、`polend.launcher() == memeverseLauncher`（`CreditLauncherMismatch(expected, actual)`，期望值为 Router 的 Launcher，实际值来自 POLend）。
+3. PSM 入口在扣券前调用 `_registeredPsm` 锁定配对，依次检查 `UnregisteredPsm`、`PsmBindingMismatch`、`PsmReserveMismatch`。
+4. Router 调用 `IPOLendGenesis.leveragedGenesisWithCreditFor(verseId, creditAmount, msg.sender)`。POLend 仅接受其配置的非零 `creditRouter`，按市场缓存的 Credit 币种扣券（未缓存时由 POLend 解析），记账后发出 `LeveragedGenesisWithCredit(verseId, user, user, creditAmount)`。新增债务即时计入本次预购容量基数。
+5. uAsset 入口经 `_uAssetToLauncher` 拉款预购。PSM 入口经 `_psmMintForRouter` 铸出后复用单腿预购的 `_preorderTail`。两者均检查预购额不超过 `type(uint128).max`（`InvalidParam`），精确授权 Launcher 并调用 `preorder(verseId, amount, msg.sender)`，发出 `Preorder(verseId, router, user, amount)`。Router 的 uAsset 余额须回到本腿拉款或铸出前基线，对 Launcher 的 allowance 须归零，否则回退 `GenesisUAssetNotConsumed`。
+
+任一腿失败（包括 PSM 超限、预购容量不足或 Launcher 仅部分拉款）均撤销整笔交易，恢复 Credit 余额和授权、POLend 账务、PSM 储备和净铸出、预购记录以及用户与 Router 的资产余额和授权。下游错误不改写。信任与撤销边界见 `docs/spec/access-control.md`。
 
 ### 7.3 共享语义：严格消费后置断言（分侧）、uint128 边界、失败回滚
 
@@ -290,12 +314,12 @@ Credit 仅存在于杠杆族、Stake 仅存在于普通族、预购腿无 Stake/
 
 ### 7.6 错误面与下游透传边界
 
-- `NativeAmountMismatch()` 由 `OutrunRouter.sol::_mintSY` 与路径 A / 杠杆创世门共享的 reserve 拉款（经 `OutrunRouter.sol::_psmMintForRouter`）先校验 registry 后委托 `TokenHelper.sol::_transferIn` 完成 router-side 的 native/ERC20 金额检查：native sentinel 要求 `msg.value == amount`，ERC20 输入要求 `msg.value == 0`。组合参与入口落地起原语参数化——`OutrunRouter.sol::_mintSY` / `OutrunRouter.sol::_psmMintForRouter` 增加显式 native 参数转发、不再逐腿读取 `msg.value`，四个单腿入口（`mintSYFromToken` / `genesisByPSM` / `genesisByToken` / `leveragedGenesisByPSM`）改为在入口处做等价 `msg.value` 检查后传参——行为等价：校验条件与失败错误不变，仅检查位置上移到入口（多故障输入的 revert 优先级随检查上移而变化）；组合入口自身的 native 总量校验见「组合参与入口（创世+预购）」节。该检查先于 transfer、approve 与下游调用；下游 `SYBaseUpgradeable.sol::deposit` 与 `OutrunPSMUpgradeable.sol::mint` 仍有独立的 token / `msg.value` 校验。
-- `InvalidParam()` 的 router-side 触发点：`OutrunRouter.sol::_approveExact` 收到非 native token 的 `type(uint256).max`（拒绝无限 allowance），适用于现有单腿入口的全部五处精确 approve 位点——路径 A 的 reserve approve 与 launcher uAsset approve、token→SY 换换头部（`OutrunRouter.sol::_mintSY`）与 SY→SP 薄转发尾部（`OutrunRouter.sol::_forwardGenesisToSP`）的精确 approve，以及杠杆创世门对 `polend` 的 uAsset approve（杠杆门另与路径 A 共享 reserve approve 位点）；组合参与入口另增各来源腿的精确 approve 位点（reserve 对 PSM、SY 对 SP、uAsset 对 launcher/polend、credit 对 polend，见「组合参与入口（创世+预购）」节），同受该拒绝约束；以及路径 A genesis 尾部在铸出量 `amountOut > type(uint128).max` 时回退——发生在 launcher approve 与 `genesis(...)` 调用之前。路径 B 的 uint128 守卫随尾部移至 SP 侧（`OutrunStakingPositionUpgradeable.sol::stakeForGenesis` 对 `mintedUAsset` 检查，`InvalidParam()` 同名透传）；杠杆创世门无 uint128 域守卫（见「杠杆创世门」节）。
+- `NativeAmountMismatch()` 由 `OutrunRouter.sol::_mintSY` 与路径 A / 杠杆创世门共享的 reserve 拉款（经 `OutrunRouter.sol::_psmMintForRouter`）先校验 registry 后委托 `TokenHelper.sol::_transferIn` 完成 router-side 的 native/ERC20 金额检查：native sentinel 要求 `msg.value == amount`，ERC20 输入要求 `msg.value == 0`。组合参与入口落地起原语参数化——`OutrunRouter.sol::_mintSY` / `OutrunRouter.sol::_psmMintForRouter` 增加显式 native 参数转发、不再逐腿读取 `msg.value`，五个 payable 单腿入口（`mintSYFromToken` / `genesisByPSM` / `genesisByToken` / `leveragedGenesisByPSM` / `preorderByPSM`）改为在入口处做等价 `msg.value` 检查后传参——行为等价：校验条件与失败错误不变，仅检查位置上移到入口（多故障输入的 revert 优先级随检查上移而变化）；组合入口自身的 native 总量校验见「组合参与入口（创世+预购）」节。该检查先于 transfer、approve 与下游调用；下游 `SYBaseUpgradeable.sol::deposit` 与 `OutrunPSMUpgradeable.sol::mint` 仍有独立的 token / `msg.value` 校验。
+- `InvalidParam()` 的 router-side 触发点：`OutrunRouter.sol::_approveExact` 收到非 native token 的 `type(uint256).max`（拒绝无限 allowance），适用于各单腿入口的精确 approve——路径 A 和单腿预购的 reserve approve 与 launcher uAsset approve、token→SY 换换头部（`OutrunRouter.sol::_mintSY`）与 SY→SP 薄转发尾部（`OutrunRouter.sol::_forwardGenesisToSP`）的精确 approve，以及杠杆创世门对 `polend` 的 uAsset approve（杠杆门另与路径 A 共享 reserve approve 位点）；组合参与入口另增各来源腿的精确 approve 位点（reserve 对 PSM、SY 对 SP、uAsset 对 launcher/polend，见「组合参与入口（创世+预购）」节），同受该拒绝约束；以及路径 A genesis 尾部在铸出量 `amountOut > type(uint128).max` 时回退——发生在 launcher approve 与 `genesis(...)` 调用之前。路径 B 的 uint128 守卫随尾部移至 SP 侧（`OutrunStakingPositionUpgradeable.sol::stakeForGenesis` 对 `mintedUAsset` 检查，`InvalidParam()` 同名透传）；杠杆创世门无 uint128 域守卫（见「杠杆创世门」节）。
 - `memeverseLauncher` 配置为普通存储写入，无 router 侧具名错误；零地址语义见 §7.4。
 - `InsufficientUAssetMinted(uint256 mintedUAsset, uint256 minMinted)` 为单一声明错误：仅由 `IOutrunStakeManager.sol` 声明，唯一触发点在 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis`（实际 `mintedUAsset < minUAssetMinted` 时回退）；router 侧无同名声明、无自有下限检查，路径 B 双入口（`genesisBySY`/`genesisByToken`）经薄转发原样透传，router 不捕获、不改写 revert data。router 侧 `InvalidParam()` 声明仍独立存在（触发点见上条）。路径 A 无此参数（确定性数学无滑点面，§7.1）。
 - `SYInsufficientSharesOut(uint256 amountSharesOut, uint256 minSharesOut)` 由 `SYBaseUpgradeable.sol::deposit` 在 token -> SY 换换输出低于 `minSyOut` 时触发，经 `OutrunRouter.sol::_mintSY` 透传（`mintSYFromToken` / `genesisByToken` 共用同一头部）；零值 `minSyOut` 为无保护透传，换换输出为零另回退 `SYZeroSharesOut`（§8 零下限语义）。
-- `UnregisteredPsm(uAsset, reserveToken)`（现状）由 `OutrunRouter.sol::genesisByPSM` / `OutrunRouter.sol::leveragedGenesisByPSM` 在 `psmForUAsset(uAsset, reserveToken)` 按配对查表为零时触发（共享 `OutrunRouter.sol::_registeredPsm` registry gate），先于一切资金移动；`PsmBindingMismatch(psm, uAsset, actualUAsset)` 与 `PsmReserveMismatch(psm, reserveToken, actualReserveToken)`（现状）由 `OutrunRouter.sol::setPsmForUAsset` 登记期双绑定校验与两入口的运行期复读触发。
+- `UnregisteredPsm(uAsset, reserveToken)`（现状）由 `OutrunRouter.sol::genesisByPSM` / `OutrunRouter.sol::leveragedGenesisByPSM` 在 `psmForUAsset(uAsset, reserveToken)` 按配对查表为零时触发（共享 `OutrunRouter.sol::_registeredPsm` registry gate），先于一切资金移动；`PsmBindingMismatch(psm, uAsset, actualUAsset)` 与 `PsmReserveMismatch(psm, reserveToken, actualReserveToken)`（现状）由 `OutrunRouter.sol::setPsmForUAsset` 登记期双绑定校验与各 Psm 腿的运行期复读触发。
 - `IOutrunRouter.sol::ZeroInput` 由 `OutrunRouter.sol::genesisByPSM` 与 `OutrunRouter.sol::leveragedGenesisByPSM` 在 `genesisUser == address(0)` 时触发，先于一切资金移动；前者经 `OutrunRouter.sol::_genesisTail` 把 `genesisUser` 直透外部 launcher、后者直透外部 POLend，零地址是否回退均取决于外部实现，故入口前置。组合参与入口 `OutrunRouter.sol::genesisAndPreorder` / `OutrunRouter.sol::leveragedGenesisAndPreorder` 同在 `user == address(0)` 或任一腿 `amount == 0` 时触发（先于一切资金移动，见「组合参与入口（创世+预购）」节）。
 - `GenesisLauncherMismatch(routerLauncher, spLauncher)` 由 `OutrunRouter.sol::genesisBySY` / `OutrunRouter.sol::genesisByToken` / `previewStakeFromToken` / `previewStakeFromSY` 在 `OutrunRouter.sol::memeverseLauncher` != `OutrunStakingPositionUpgradeable.sol::genesisLauncher` 时触发（每次调用复读；执行入口在资金移动前 fail-closed，preview 入口在 registry 解析后、报价前 fail-closed）；冻结后 SP 侧轮换触发该回退，零地址 kill switch 仍可用。
 - `SweepZeroAddress()` / `SweepZeroAmount()` 由 `OutrunRouter.sol::sweep` 在 `to == address(0)` / `amount == 0` 时触发，避免静默无操作；`Sweep(address indexed token,address indexed to,uint256 amount)` 事件记录回收。`sweep` 可转出路由器当前持有的任意 ERC20/native（含瞬态 SY/uAsset），无 per-token blocklist 为有意——路由器无背书资产，外置 SY 的 `yieldBearingToken` / `address(this)` blocklist（`SYBaseUpgradeable.sol::sweep`）不适用；瞬态风险仅限单笔交易内余额且受 `onlyOwner` + `nonReentrant`（`ReentrancyGuardTransient`）保护，未授权调用方 DENIED，持续 live（`Ownable` 产品外 multisig 治理，产品合约内不设 `TimelockController`）。
@@ -342,7 +366,7 @@ genesis 无 router 级 preview 入口，也不新增 genesis 专属 preview：`p
 
 ## 10. Pause / unpause 对 router 入口的影响
 
-router 自身没有 pause 管理能力，但 router 下游的 position、SY、uAsset 各自可被独立 pause（PSM 自身无 pause，其可用性受 uAsset 暂停与自身注册表/cap 约束）。以下矩阵描述三级 pause 下 8 个 router 状态变更入口的可用性与回退点；组件级 pause 机制以 `docs/spec/position/state-machines.md` §8 为准，本节只落 router 入口的映射，不重复 position 面内容。
+router 自身没有 pause 管理能力，但 router 下游的 position、SY、uAsset 各自可被独立 pause（PSM 自身无 pause，其可用性受 uAsset 暂停与自身注册表/cap 约束）。以下矩阵描述三级 pause 下 11 个 router 用户状态变更入口的可用性与回退点；组件级 pause 机制以 `docs/spec/position/state-machines.md` §8 为准，本节只落 router 入口的映射，不重复 position 面内容。
 
 三级 pause 的生效点（position / SY / uAsset 各自的函数级 `whenNotPaused` 与 `_update` 兜底，含跨链 inbound `_credit` 豁免）以 `docs/spec/position/state-machines.md` §8.1–§8.3 为准，本节不重复机制描述，只落 router 入口映射。
 
@@ -354,7 +378,12 @@ router 自身没有 pause 管理能力，但 router 下游的 position、SY、uA
 | `OutrunRouter.sol::genesisBySY` / `OutrunRouter.sol::genesisByToken`（路径 B 双入口） | 在 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis` 回退（两入口同） | `genesisBySY` 在开头 SY transferFrom 回退；`genesisByToken` 在 `SYBaseUpgradeable.sol::deposit` 回退（token 拉款不经 SY） | 在 `OutrunUniversalAssetsUpgradeable.sol::mint` 回退（SP 铸出步）；launcher 拉取的 transfer 另受 `_update` 兜底（两入口同） |
 | `OutrunRouter.sol::leveragedGenesisByPSM`（杠杆创世门） | 可用（不触 SP） | 可用（不触 SY） | 在 `OutrunUniversalAssetsUpgradeable.sol::reserveMint`（PSM 铸出步）回退；POLend 拉取 uAsset 的 transfer 另受 `_update` 兜底 |
 | `OutrunRouter.sol::genesisAndPreorder`（组合参与入口，普通族） | Stake 腿在 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis` 回退；UAsset/Psm 腿与预购腿不触 SP（可用） | Stake 腿 token 换 SY 子路径在 `SYBaseUpgradeable.sol::deposit` 回退、SY 直充子路径在开头 SY transferFrom 回退（死点同 `genesisByToken`/`genesisBySY`）；其余腿不触 SY（可用） | UAsset 来源腿（创世/预购）在 uAsset transferFrom 拉取步（`_update`）回退、Psm 来源腿（创世/预购）在 `OutrunUniversalAssetsUpgradeable.sol::reserveMint`（PSM 铸出步）回退、Stake 腿在 `OutrunUniversalAssetsUpgradeable.sol::mint`（SP 铸出步）回退；launcher 拉取 uAsset 的 transfer 另受 `_update` 兜底 |
-| `OutrunRouter.sol::leveragedGenesisAndPreorder`（组合参与入口，杠杆族） | 可用（不触 SP；Stake 腿不存在，族矩阵拒绝） | 可用（不触 SY） | UAsset 来源腿（创世/预购）在 uAsset transferFrom 拉取步（`_update`）回退、Psm 来源腿（创世/预购）在 `OutrunUniversalAssetsUpgradeable.sol::reserveMint`（PSM 铸出步）回退；POLend 拉取 uAsset 的 transfer 另受 `_update` 兜底；Credit 腿不触 uAsset mint，GenesisCredit/POLend 侧暂停为跨仓库独立暂停面（Memeverse 侧定义，本矩阵不展开，同杠杆创世门） |
+| `OutrunRouter.sol::leveragedGenesisAndPreorder`（组合参与入口，杠杆族） | 可用（不触 SP；Stake 腿不存在，族矩阵拒绝） | 可用（不触 SY） | UAsset 来源腿（创世/预购）在 uAsset transferFrom 拉取步（`_update`）回退、Psm 来源腿（创世/预购）在 `OutrunUniversalAssetsUpgradeable.sol::reserveMint`（PSM 铸出步）回退；POLend 拉取 uAsset 的 transfer 另受 `_update` 兜底 |
+| `OutrunRouter.sol::preorderByPSM` | 可用（不触 SP） | 可用（不触 SY） | 在 PSM 的 `reserveMint` 回退 |
+| `leveragedGenesisWithCreditAndPreorderByUAsset` | 可用（不触 SP） | 可用（不触 SY） | 预购从用户拉取 uAsset 时在 `_update` 回退 |
+| `leveragedGenesisWithCreditAndPreorderByPSM` | 可用（不触 SP） | 可用（不触 SY） | 预购在 PSM 的 `reserveMint` 回退 |
+
+POLend 暂停独立于上述三级暂停，阻断杠杆创世和两个 Credit 专用入口。Credit 入口预购时遇到 uAsset 暂停，前序扣券及创世记账一并回滚。
 
 反直觉格补充说明：
 
@@ -387,3 +416,4 @@ T5 与 token 入口恢复的测试/不变量以下列条目为验收基准（含
 12. **薄转发等价（router 入口 vs 直接调 SP）**：同输入同参数下 `OutrunRouter.sol::genesisBySY` / `::genesisByToken` 与直接调用 `OutrunStakingPositionUpgradeable.sol::stakeForGenesis` 的铸出额、仓位字段（owner / `principalDebt`）、launcher 收额一致；router 路径 B 全程不持有 uAsset（router 的 uAsset 余额与 allowance 断言恒为不变）；SP 侧四类错误（`InsufficientUAssetMinted` / `InvalidParam` / `GenesisLauncherNotSet` / `GenesisUAssetNotConsumed`）经 router 入口原样透传。
 13. **SP 侧物理门与布线**：成功后 SP 的 uAsset 余额恒等于调用前（mint→consume 闭环）；mock launcher 部分消费 / 转回 → `GenesisUAssetNotConsumed` 整笔回退（无仓位、无铸出）；launcher revert → 无仓位、无 mint；`GenesisLauncherNotSet`（SP 侧 `genesisLauncher == 0`）先于资金移动；部署布线验收——`GENESIS_LAUNCHER` env 布线与同址性质承载（config 级分叉拒绝 fail-closed + SP 侧 getter 断言：`test/upgradeable/OutstakeScriptMockSYDeploy.t.sol`；router 侧 getter 断言：`test/deploy/OutstakeScriptUpgradeable.t.sol`；等式 `SP.genesisLauncher() == router.memeverseLauncher()` 为部署期链上人工核对项；SP/Router 侧行为面另见 `test/upgradeable/OutrunStakingPositionUpgradeable.t.sol` 与 `test/upgradeable/OutrunRouterUpgradeable.t.sol`）。
 14. **杠杆创世门 roundtrip（`leveragedGenesisByPSM`）**：reserve（ERC20 与 NATIVE 两腿）→ `leveragedGenesisByPSM` → POLend mock 恰额拉走 `amountOut`（== PSM 铸出额）作为利息并记账 `genesisUser`（payer = router 无记账）、`borrowedAmount` 原样转发（mock 记录）；调用者 reserve 扣减 == `amountIn`；router 的 uAsset 余额回铸出前基线、对 `polend` 的 allowance == 0（spender = `polend` 的 `GenesisUAssetNotConsumed` 断言；partial-consumption mock → 整笔回退）；错误面——`UnregisteredPsm` / 绑定漂移（`PsmBindingMismatch` / `PsmReserveMismatch`）/ `PolendNotSet` / `PolendMarketUAssetMismatch(verseId, uAsset, marketUAsset)`（配对错配 mock 与未注册 verse 读零两路径）/ 零 `genesisUser` → `ZeroInput` / `NativeAmountMismatch`（两腿 value 规则）；配置面——`SetPolend(oldPolend, newPolend)` 事件与 `polend` getter 核对。
+15. **预购与 Credit 组合**：单腿 `preorderByPSM` 与 Credit 组合的 PSM 预购均按费后铸出额记账。两个专用入口须覆盖用户身份、分开授权、原生币和 ERC20 携值规则、Launcher 失配、全额消费、失败回滚及重入隔离。两个通用入口的两腿分别用合法输入作对照，单改 `source = 3` 验证空数据回退且账务不变。

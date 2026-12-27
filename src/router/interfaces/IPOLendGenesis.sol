@@ -20,12 +20,12 @@ interface IPOLendGenesis {
     /// @return uAsset Address of the market's bound uAsset.
     function marketUAsset(uint256 verseId) external view returns (address);
 
-    /// @notice Same accounting as `leveragedGenesis`, but interest is paid in GenesisCredit pulled
-    ///      from the caller (the router); the position is credited to `user`.
-    function leveragedGenesisWithCredit(uint256 verseId, uint256 creditAmount, address user)
+    /// @notice Returns the Memeverse launcher POLend is bound to.
+    function launcher() external view returns (address);
+
+    /// @notice Same accounting as `leveragedGenesis`, but GenesisCredit interest is pulled from
+    ///      `user` by the configured trusted router; the position and payer are credited to `user`.
+    function leveragedGenesisWithCreditFor(uint256 verseId, uint256 creditAmount, address user)
         external
         returns (uint256 borrowedAmount);
-
-    /// @notice Returns the GenesisCreditRegistry address this POLend resolves credit tokens through.
-    function creditFactory() external view returns (address);
 }

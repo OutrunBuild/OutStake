@@ -6,6 +6,25 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IMemeverseLauncher} from "../../../src/router/interfaces/IMemeverseLauncher.sol";
 import {IPOLendGenesis} from "../../../src/router/interfaces/IPOLendGenesis.sol";
 
+/// @dev Minimal probe for the dedicated Credit combo entrypoints so router tests can compile
+///      independently of the implementation ABI.
+interface ICreditComboProbe {
+    error CreditLauncherMismatch(address expected, address actual);
+
+    function leveragedGenesisWithCreditAndPreorderByUAsset(
+        uint256 verseId,
+        uint256 creditAmount,
+        uint256 preorderAmount
+    ) external;
+
+    function leveragedGenesisWithCreditAndPreorderByPSM(
+        uint256 verseId,
+        uint256 creditAmount,
+        address reserveToken,
+        uint256 amountIn
+    ) external payable;
+}
+
 /**
  * @title MockGenesisLauncher
  * @notice Mock genesis launcher shared by router and position tests: pulls the exact approved
@@ -374,9 +393,9 @@ contract MockPreorderTransferBackLauncher is IMemeverseLauncher {
  * @dev Partial mock: models only the POLend seams the router's leveraged-genesis entries depend
  *      on — the marketUAsset binding read, the exact interest pull via transferFrom, the
  *      user-keyed interest ledger, the last-call interest record (interestSnapshot), the
- *      borrowedAmount quote at a fixed rate, and the credit-funded leg's cached-token pull. Both
- *      the uAsset-interest and the credit pulls carry a half-pull failure-injection switch. Does
- *      not model market states, debt caps, launcher reads, or settlement.
+ *      borrowedAmount quote at a fixed rate, and the router-restricted Credit pull from the
+ *      credited user. The uAsset-interest pull carries a half-pull failure-injection switch. Does
+ *      not model market states, debt caps, or settlement.
  */
 contract MockPOLend is IPOLendGenesis {
     using Math for uint256;
@@ -386,9 +405,6 @@ contract MockPOLend is IPOLendGenesis {
     // Failure-injection switch: pull only half the interest so the caller's
     // full-consumption post-condition fires.
     bool public pullHalf;
-    // Failure-injection switch for the credit-funded leg: pull only half the credit interest so
-    // the caller's full-consumption post-condition fires on the credit token.
-    bool public creditPullHalf;
 
     mapping(uint256 => address) public marketUAsset;
     mapping(uint256 => mapping(address => uint256)) public leveragedInterestPaid;
@@ -399,11 +415,13 @@ contract MockPOLend is IPOLendGenesis {
     uint256 internal lastInterestAmount;
     address internal lastInterestUser;
 
-    address internal creditFactory_;
     address internal creditToken_;
     uint256 internal lastCreditVerseId;
     uint256 internal lastCreditAmount;
     address internal lastCreditUser;
+    address internal lastCreditCaller;
+    address internal trustedCreditRouter;
+    address internal configuredLauncher;
 
     constructor(address uAsset_, uint256 interestRate_) {
         uAsset = uAsset_;
@@ -418,17 +436,24 @@ contract MockPOLend is IPOLendGenesis {
         pullHalf = true;
     }
 
-    function setPullHalfCredit() external {
-        creditPullHalf = true;
+    function setCreditToken(address creditToken__) external {
+        creditToken_ = creditToken__;
     }
 
-    function setCreditWiring(address factory_, address cachedCreditToken_) external {
-        creditFactory_ = factory_;
-        creditToken_ = cachedCreditToken_;
+    function setCreditRouter(address router_) external {
+        trustedCreditRouter = router_;
     }
 
-    function creditFactory() external view returns (address) {
-        return creditFactory_;
+    function setLauncher(address launcher_) external {
+        configuredLauncher = launcher_;
+    }
+
+    function creditRouter() external view returns (address) {
+        return trustedCreditRouter;
+    }
+
+    function launcher() external view returns (address) {
+        return configuredLauncher;
     }
 
     function leveragedGenesis(uint256 verseId, uint256 interestAmount, address user)
@@ -449,37 +474,25 @@ contract MockPOLend is IPOLendGenesis {
         return (lastInterestVerseId, lastInterestAmount, lastInterestUser);
     }
 
-    function leveragedGenesisWithCredit(uint256 verseId, uint256 creditAmount, address user)
-        external
-        returns (uint256 borrowedAmount)
-    {
-        // The hot path pulls the cached token, mirroring real POLend's market.creditToken cache semantics.
-        IERC20(creditToken_).transferFrom(msg.sender, address(this), creditPullHalf ? creditAmount / 2 : creditAmount);
-        lastCreditVerseId = verseId;
-        lastCreditAmount = creditAmount;
-        lastCreditUser = user;
-        borrowedAmount = creditAmount;
-    }
-
     function creditSnapshot() external view returns (uint256, uint256, address) {
         return (lastCreditVerseId, lastCreditAmount, lastCreditUser);
     }
-}
 
-/**
- * @title MockCreditRegistry
- * @notice Mock GenesisCreditRegistry returning one fixed credit token for every uAsset family.
- * @dev Minimal stand-in for the router's credit-token resolution leg (`creditOf`); no CREATE3
- *      derivation is modeled.
- */
-contract MockCreditRegistry {
-    address internal credit;
-
-    constructor(address c) {
-        credit = c;
+    function creditCallerSnapshot() external view returns (address) {
+        return lastCreditCaller;
     }
 
-    function creditOf(address) external view returns (address) {
-        return credit;
+    function leveragedGenesisWithCreditFor(uint256 verseId, uint256 creditAmount, address user)
+        external
+        returns (uint256 borrowedAmount)
+    {
+        require(trustedCreditRouter != address(0) && msg.sender == trustedCreditRouter, "untrusted credit router");
+        require(creditAmount != 0 && user != address(0), "zero input");
+        require(IERC20(creditToken_).transferFrom(user, address(this), creditAmount), "credit pull failed");
+        lastCreditCaller = msg.sender;
+        lastCreditVerseId = verseId;
+        lastCreditAmount = creditAmount;
+        lastCreditUser = user;
+        borrowedAmount = creditAmount.mulDiv(1e18, interestRate);
     }
 }

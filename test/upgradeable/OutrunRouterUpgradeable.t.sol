@@ -3,7 +3,6 @@ pragma solidity ^0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {OutrunRouter} from "../../src/router/OutrunRouter.sol";
@@ -28,7 +27,7 @@ import {
     MockPreorderEmptyLauncher,
     MockPreorderTransferBackLauncher,
     MockPOLend,
-    MockCreditRegistry
+    ICreditComboProbe
 } from "./mocks/LauncherMocks.sol";
 import {RouterMockSY, RouterMockERC20, RouterMockUAsset} from "./mocks/RouterMocks.sol";
 
@@ -1282,44 +1281,51 @@ contract OutrunRouterTestNativeValueGate is Test {
 /**
  * @title OutrunRouterCombinedEntryBase
  * @notice Combined-entry fixtures: extends the base router fixture with the test-owned uAsset
- *     minting cap, the family credit token plus its resolution factory, and the FundInput
- *     helpers used by the combined-entry suites.
+ *     minting cap, the family credit token, and the FundInput helpers used by the combined-entry
+ *     suites.
  * @dev Fixture extending `OutrunRouterTestBase`, split out for the same solc 0.8.35 via-ir
  *     assembly-tag ceiling that froze the consolidated suite (see `OutrunRouterTestNativeValueGate`).
  *     The POLend market is wired per-test via `_wirePolendFixture` instead of in setUp, so suites
  *     that never wire it keep a pristine `router.polend() == address(0)` start; the credit token
- *     and its factory are setUp-scoped.
+ *     is setUp-scoped.
  */
 abstract contract OutrunRouterCombinedEntryBase is OutrunRouterTestBase {
     MockPOLend internal polend;
     RouterMockERC20 internal credit;
-    MockCreditRegistry internal creditFactory;
 
     function setUp() public virtual override {
         super.setUp();
         // This contract owns the mock uAsset: open a minting cap so tests can mint user-side uAsset
         // (mirrors the parent fixture's cap grant to the position).
         uAsset.setMintingCap(address(this), type(uint128).max);
-        // Credit fixture: the family credit token resolved by the mock factory and escrowed by
-        // POLend. RouterMockERC20 exposes an open faucet mint, so the user-side pile is minted
-        // directly here (individual tests may rewire the factory or the cached token).
+        // Credit fixture: the family credit token escrowed by POLend. RouterMockERC20 exposes an
+        // open faucet mint, so the user-side pile is minted directly here.
         credit = new RouterMockERC20("Mock Genesis Credit", "mGC");
-        creditFactory = new MockCreditRegistry(address(credit));
         credit.mint(user, 1e24);
-        vm.prank(user);
-        credit.approve(address(router), type(uint256).max);
     }
 
     /// @dev Wires the leveraged-family fixture: a POLend market bound to the family uAsset, serving
-    ///      the verse, with its credit resolution pointed at the setUp-scoped factory and its hot
-    ///      path pulling the cached credit token. Per-test (not setUp) so suites that never wire it
-    ///      keep a pristine `router.polend() == address(0)` start.
+    ///      the verse. Per-test (not setUp) so suites that never wire it keep a pristine
+    ///      `router.polend() == address(0)` start.
     function _wirePolendFixture() internal {
         polend = new MockPOLend(address(uAsset), 1e17);
         polend.setMarketUAsset(VERSE_ID, address(uAsset));
-        polend.setCreditWiring(address(creditFactory), address(credit));
         vm.prank(owner);
         router.setPolend(address(polend));
+    }
+
+    /// @dev Wires the dedicated Credit combo fixture after `_wirePolendFixture`: POLend becomes
+    ///      the trusted router, the launcher binding matches, and the user clears any stale Router
+    ///      Credit allowance before granting the exact POLend allowance.
+    function _wireCreditComboFixture(uint256 creditAmount) internal {
+        _wirePolendFixture();
+        polend.setCreditToken(address(credit));
+        polend.setLauncher(address(launcher));
+        polend.setCreditRouter(address(router));
+        vm.startPrank(user);
+        credit.approve(address(router), 0);
+        credit.approve(address(polend), creditAmount);
+        vm.stopPrank();
     }
 
     // --------------------------------------------------------------------------
@@ -1342,6 +1348,34 @@ abstract contract OutrunRouterCombinedEntryBase is OutrunRouterTestBase {
         f = IOutrunRouter.FundInput(IOutrunRouter.FundSource.Stake, tokenIn, amount, sp, 0, 0);
     }
 
+    /// @dev Encodes a combined call as flattened raw ABI words so tests can supply an old
+    ///      `FundSource.Credit = 3` enum value without constructing an invalid typed enum.
+    function _encodeRawCombined(
+        bytes4 selector,
+        uint8 genesisSource,
+        uint8 preorderSource,
+        uint256 genesisAmount,
+        uint256 preorderAmount
+    ) internal view returns (bytes memory) {
+        return abi.encodeWithSelector(
+            selector,
+            VERSE_ID,
+            genesisSource,
+            address(0),
+            genesisAmount,
+            address(0),
+            uint256(0),
+            uint256(0),
+            preorderSource,
+            address(0),
+            preorderAmount,
+            address(0),
+            uint256(0),
+            uint256(0),
+            user
+        );
+    }
+
     /// @dev `_fundStake` plus the two stake-only slippage floors (`minSyOut`/`minUAssetMinted`).
     function _fundStakeWithMins(address sp, address tokenIn, uint256 amount, uint256 minSyOut, uint256 minUAssetMinted)
         internal
@@ -1350,10 +1384,6 @@ abstract contract OutrunRouterCombinedEntryBase is OutrunRouterTestBase {
     {
         f = IOutrunRouter.FundInput(IOutrunRouter.FundSource.Stake, tokenIn, amount, sp, minSyOut, minUAssetMinted);
     }
-
-    function _fundCredit(uint256 amount) internal pure returns (IOutrunRouter.FundInput memory f) {
-        f = IOutrunRouter.FundInput(IOutrunRouter.FundSource.Credit, address(0), amount, address(0), 0, 0);
-    }
 }
 
 /**
@@ -1361,15 +1391,14 @@ abstract contract OutrunRouterCombinedEntryBase is OutrunRouterTestBase {
  * @notice Combined-entrypoint coverage: the FundInput validation matrix (family-scoped source
  *     gating and zero-field gating, both rejected before any funds move), the full end-to-end
  *     leg-pair matrix (normal family: {UAsset, Psm, Stake} genesis x {UAsset, Psm} preorder;
- *     leveraged family: {UAsset, Psm, Credit} genesis x {UAsset, Psm} preorder) with the summed
+ *     leveraged family: {UAsset, Psm} genesis x {UAsset, Psm} preorder) with the summed
  *     native accounting (msg.value == sum of per-leg native requirements, fee-adjusted mint output
  *     credited by the preorder leg, and oversize native sums reverting the named value-gate
  *     error instead of an arithmetic panic), the stake-funded genesis sub-paths (the tokenIn
  *     deposit through SY.deposit with both slippage floors and the token == canonical-SY direct
  *     charge in SY units that skips the deposit), the stake-leg verse-SP uAsset family binding
- *     (a foreign-family SP reverts RouterTargetMismatch before any pull), and the credit-funded
- *     leveraged interest legs (factory-resolved credit pull escrowed by POLend, the cached-token
- *     divergence fail-closed, and the unresolved-factory rejection).
+ *     (a foreign-family SP reverts RouterTargetMismatch before any pull), and the uAsset/PSM
+ *     leveraged interest legs (interest escrowed by POLend and downstream consumption assertions).
  */
 contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
     /// @notice Normal family: uAsset genesis + uAsset preorder, one atomic call, each leg crediting `user`.
@@ -1676,82 +1705,6 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
         assertEq(sy.balanceOf(address(router)), 0, "router must hold no SY from the rejected leg");
     }
 
-    /// @notice Leveraged family: credit interest leg + uAsset preorder; the credit reaches POLend in full.
-    function test_CombinedCreditInterestAndUAssetPreorder() external {
-        _wirePolendFixture();
-        uint256 creditIn = 6e18;
-        uAsset.mint(user, 100e18);
-        vm.startPrank(user);
-        uAsset.approve(address(router), type(uint256).max);
-        router.leveragedGenesisAndPreorder(VERSE_ID, _fundCredit(creditIn), _fundUAsset(1e18), user);
-        vm.stopPrank();
-        (, uint256 lastCreditAmount,) = polend.creditSnapshot();
-        assertEq(lastCreditAmount, creditIn, "polend received the credit interest");
-        assertEq(credit.balanceOf(address(polend)), creditIn, "credit escrowed in polend");
-        (, uint256 p,) = launcher.preorderSnapshot();
-        assertEq(p, 1e18, "preorder credited");
-    }
-
-    /// @notice Leveraged family: credit interest leg + PSM preorder; the credit reaches POLend in
-    ///         full and the preorder runs through the PSM mint.
-    function test_CombinedCreditInterestAndPsmPreorder() external {
-        _wirePolendFixture();
-        uint256 creditIn = 6e18;
-        uint256 preorderReserve = 2e18;
-        uint256 userUnderlyingBefore = underlying.balanceOf(user);
-        vm.startPrank(user);
-        router.leveragedGenesisAndPreorder(
-            VERSE_ID, _fundCredit(creditIn), _fundPsm(address(underlying), preorderReserve), user
-        );
-        vm.stopPrank();
-
-        (, uint256 lastCreditAmount,) = polend.creditSnapshot();
-        (, uint256 p,) = launcher.preorderSnapshot();
-        assertEq(lastCreditAmount, creditIn, "polend received the credit interest");
-        assertEq(credit.balanceOf(address(polend)), creditIn, "credit escrowed in polend");
-        assertEq(p, preorderReserve, "psm preorder credited the fee-free mint");
-        assertEq(uAsset.balanceOf(address(launcher)), preorderReserve, "launcher holds the preorder mint");
-        assertEq(underlying.balanceOf(user), userUnderlyingBefore - preorderReserve, "caller paid the preorder reserve");
-    }
-
-    /// @notice Cached-token divergence: after the factory is rewired, POLend's cached token no
-    ///         longer matches the router's resolution, and POLend's own transferFrom on the cached
-    ///         token reverts the whole call. The router approved the factory-resolved token while
-    ///         POLend pulls its cached one, so the failure surface is the OZ allowance check on the
-    ///         cached token: `ERC20InsufficientAllowance(polend, 0, creditAmount)` — the router has
-    ///         pulled and approved the factory token, never the cached one.
-    function test_CombinedCreditLegCachedTokenDivergenceReverts() external {
-        _wirePolendFixture();
-        RouterMockERC20 divergent = new RouterMockERC20("Divergent Credit", "dGC");
-        polend.setCreditWiring(address(creditFactory), address(divergent));
-        uint256 userCreditBefore = credit.balanceOf(user);
-        uAsset.mint(user, 1e18);
-        uint256 userUAssetBefore = uAsset.balanceOf(user);
-
-        vm.startPrank(user);
-        uAsset.approve(address(router), type(uint256).max);
-        vm.expectRevert(
-            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, address(polend), 0, 1e18)
-        );
-        router.leveragedGenesisAndPreorder(VERSE_ID, _fundCredit(1e18), _fundUAsset(1e18), user);
-        vm.stopPrank();
-
-        assertEq(credit.balanceOf(user), userCreditBefore, "credit pull must roll back with the call");
-        assertEq(credit.balanceOf(address(polend)), 0, "polend escrow empty after the rollback");
-        assertEq(divergent.balanceOf(address(polend)), 0, "no cached token reached polend");
-        assertEq(credit.allowance(address(router), address(polend)), 0, "credit allowance must roll back");
-        assertEq(uAsset.balanceOf(user), userUAssetBefore, "preorder pull must roll back with the call");
-    }
-
-    /// @notice No credit contract for this uAsset: a zero resolution is rejected before any pull.
-    function test_RevertIf_CombinedCreditUnresolved() external {
-        _wirePolendFixture();
-        polend.setCreditWiring(address(new MockCreditRegistry(address(0))), address(credit));
-        vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(IOutrunRouter.NoCreditForUAsset.selector, address(uAsset)));
-        router.leveragedGenesisAndPreorder(VERSE_ID, _fundCredit(1e18), _fundUAsset(1e18), user);
-    }
-
     /// @notice A native total mismatch (underpaid msg.value) rejects the whole call.
     function test_RevertIf_CombinedNativeUnderfunded() external {
         vm.startPrank(user);
@@ -1793,14 +1746,10 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
         assertEq(sy.balanceOf(address(router)), 0, "value-carrying call must not pull SY");
     }
 
-    /// @notice Family matrix: Credit on the normal family, Stake on the leveraged family, and
-    ///         Stake|Credit on the preorder leg are all rejected before any funds move.
+    /// @notice Family matrix: Stake on the leveraged genesis leg and on either preorder leg is
+    ///         rejected before any funds move.
     function test_RevertIf_CombinedFamilyMatrixViolations() external {
         vm.startPrank(user);
-        vm.expectRevert(
-            abi.encodeWithSelector(IOutrunRouter.FundSourceNotAllowed.selector, IOutrunRouter.FundSource.Credit, false)
-        );
-        router.genesisAndPreorder(VERSE_ID, _fundCredit(1e18), _fundUAsset(1e18), user);
         vm.expectRevert(
             abi.encodeWithSelector(IOutrunRouter.FundSourceNotAllowed.selector, IOutrunRouter.FundSource.Stake, true)
         );
@@ -1990,15 +1939,6 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
         router.genesisAndPreorder(VERSE_ID, bad, _fundUAsset(1e18), user);
     }
 
-    /// @notice A preorder leg with `source = Credit` reverts with `FundSourceNotAllowed`.
-    function test_RevertIf_CombinedPreorderLegCreditSource() external {
-        vm.prank(user);
-        vm.expectRevert(
-            abi.encodeWithSelector(IOutrunRouter.FundSourceNotAllowed.selector, IOutrunRouter.FundSource.Credit, false)
-        );
-        router.genesisAndPreorder(VERSE_ID, _fundUAsset(1e18), _fundCredit(1e18), user);
-    }
-
     /// @notice Mixed legs, native (genesis) + ERC20 (preorder): `msg.value` exactly matching the
     ///         genesis leg passes the value gate; the native reaches only the genesis leg's PSM
     ///         and the ERC20 only the preorder leg, each leg's snapshots exact, zero router
@@ -2060,6 +2000,266 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
         assertEq(address(router).balance, 0, "router native unchanged");
         assertEq(address(psmNative).balance, 0, "PSM native unchanged");
         assertEq(uAsset.balanceOf(address(router)), 0, "no uAsset minted to the router");
+    }
+}
+
+/**
+ * @title OutrunRouterCreditComboTest
+ * @notice Dedicated Credit genesis + preorder entrypoints: caller identity, separate POLend/Router
+ *         approvals, fee-adjusted PSM preorder, native value rules, launcher binding, rollback,
+ *         and the ABI rejection of the retired Credit enum source.
+ */
+contract OutrunRouterCreditComboTest is OutrunRouterCombinedEntryBase {
+    ICreditComboProbe internal combo;
+
+    function setUp() public override {
+        super.setUp();
+        combo = ICreditComboProbe(address(router));
+    }
+
+    function test_CreditCombo_UAsset() external {
+        _wireCreditComboFixture(3 ether);
+        uint256 preorderAmount = 1 ether;
+        uAsset.mint(user, preorderAmount);
+        vm.prank(user);
+        uAsset.approve(address(router), preorderAmount);
+
+        uint256 userCreditBefore = credit.balanceOf(user);
+        vm.prank(user);
+        combo.leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 3 ether, preorderAmount);
+
+        assertEq(credit.balanceOf(address(polend)), 3 ether, "POLend escrows the Credit");
+        assertEq(credit.balanceOf(address(router)), 0, "Router never holds Credit");
+        assertEq(credit.balanceOf(user), userCreditBefore - 3 ether, "user paid Credit directly to POLend");
+        assertEq(credit.allowance(user, address(router)), 0, "stale Router Credit allowance remained zero");
+        assertEq(credit.allowance(user, address(polend)), 0, "POLend consumed the exact Credit allowance");
+        assertEq(uAsset.allowance(address(router), address(launcher)), 0, "launcher allowance cleared");
+
+        (uint256 creditVerse, uint256 creditPaid, address creditUser) = polend.creditSnapshot();
+        assertEq(creditVerse, VERSE_ID, "POLend credit verse");
+        assertEq(creditPaid, 3 ether, "POLend credit amount");
+        assertEq(creditUser, user, "POLend credited the caller");
+        assertEq(polend.creditCallerSnapshot(), address(router), "POLend saw the trusted Router");
+
+        (uint256 preorderVerse, uint256 preorderPaid, address preorderUser) = launcher.preorderSnapshot();
+        assertEq(preorderVerse, VERSE_ID, "launcher preorder verse");
+        assertEq(preorderPaid, preorderAmount, "launcher preorder amount");
+        assertEq(preorderUser, user, "launcher preorder user");
+        assertEq(uAsset.balanceOf(address(launcher)), preorderAmount, "launcher holds the preorder uAsset");
+        assertEq(uAsset.balanceOf(address(router)), 0, "Router holds no uAsset residual");
+    }
+
+    function test_CreditCombo_PsmFee() external {
+        _wireCreditComboFixture(3 ether);
+        vm.prank(owner);
+        psm.setFees(1e16, 0);
+        assertEq(psm.quoteMint(10 ether), 9.9 ether, "fixture fee-adjusted mint");
+
+        uint256 userUnderlyingBefore = underlying.balanceOf(user);
+        vm.prank(user);
+        combo.leveragedGenesisWithCreditAndPreorderByPSM(VERSE_ID, 3 ether, address(underlying), 10 ether);
+
+        assertEq(credit.balanceOf(address(polend)), 3 ether, "POLend escrows the Credit");
+        assertEq(credit.balanceOf(address(router)), 0, "Router never holds Credit");
+        assertEq(credit.allowance(user, address(polend)), 0, "POLend consumed the exact Credit allowance");
+        assertEq(underlying.balanceOf(user), userUnderlyingBefore - 10 ether, "user paid the reserve");
+        assertEq(underlying.allowance(address(router), address(psm)), 0, "PSM reserve allowance cleared");
+        assertEq(uAsset.allowance(address(router), address(launcher)), 0, "launcher allowance cleared");
+        assertEq(psm.netUAssetMinted(), 9.9 ether, "PSM net mint equals fee-adjusted uAsset");
+
+        (uint256 preorderVerse, uint256 preorderPaid, address preorderUser) = launcher.preorderSnapshot();
+        assertEq(preorderVerse, VERSE_ID, "launcher preorder verse");
+        assertEq(preorderPaid, 9.9 ether, "preorder uses fee-adjusted mint output");
+        assertEq(preorderUser, user, "launcher preorder user");
+        assertEq(uAsset.balanceOf(address(launcher)), 9.9 ether, "launcher holds the fee-adjusted preorder");
+        assertEq(uAsset.balanceOf(address(router)), 0, "Router holds no uAsset residual");
+    }
+
+    function test_CreditCombo_Native() external {
+        _wireCreditComboFixture(3 ether);
+        uint256 psmNativeBefore = address(psmNative).balance;
+
+        vm.prank(user);
+        combo.leveragedGenesisWithCreditAndPreorderByPSM{value: 1 ether}(VERSE_ID, 3 ether, NATIVE, 1 ether);
+
+        assertEq(address(psmNative).balance, psmNativeBefore + 1 ether, "native reserve reached the PSM");
+        assertEq(credit.balanceOf(address(polend)), 3 ether, "POLend escrows the Credit");
+        assertEq(credit.balanceOf(address(router)), 0, "Router never holds Credit");
+        assertEq(address(router).balance, 0, "Router holds no native residual");
+        assertEq(uAsset.balanceOf(address(router)), 0, "Router holds no uAsset residual");
+
+        (uint256 preorderVerse, uint256 preorderPaid, address preorderUser) = launcher.preorderSnapshot();
+        assertEq(preorderVerse, VERSE_ID, "launcher preorder verse");
+        assertEq(preorderPaid, 1 ether, "native PSM preorder amount");
+        assertEq(preorderUser, user, "launcher preorder user");
+    }
+
+    function test_CreditCombo_NativeMismatch() external {
+        _wireCreditComboFixture(3 ether);
+        uint256 userCreditBefore = credit.balanceOf(user);
+        uint256 userUnderlyingBefore = underlying.balanceOf(user);
+
+        vm.prank(user);
+        vm.expectRevert(NATIVE_AMOUNT_MISMATCH_SELECTOR);
+        combo.leveragedGenesisWithCreditAndPreorderByPSM{value: 1 ether - 1}(VERSE_ID, 3 ether, NATIVE, 1 ether);
+
+        vm.prank(user);
+        vm.expectRevert(NATIVE_AMOUNT_MISMATCH_SELECTOR);
+        combo.leveragedGenesisWithCreditAndPreorderByPSM{value: 1 ether + 1}(VERSE_ID, 3 ether, NATIVE, 1 ether);
+
+        vm.prank(user);
+        vm.expectRevert(NATIVE_AMOUNT_MISMATCH_SELECTOR);
+        combo.leveragedGenesisWithCreditAndPreorderByPSM{value: 1}(VERSE_ID, 3 ether, address(underlying), 1 ether);
+
+        assertEq(credit.balanceOf(user), userCreditBefore, "failed calls leave user Credit");
+        assertEq(credit.allowance(user, address(polend)), 3 ether, "failed calls leave exact Credit allowance");
+        assertEq(credit.balanceOf(address(polend)), 0, "failed calls leave POLend escrow empty");
+        assertEq(credit.balanceOf(address(router)), 0, "failed calls leave Router Credit empty");
+        assertEq(underlying.balanceOf(user), userUnderlyingBefore, "failed calls leave reserve in user");
+        assertEq(address(psmNative).balance, 0, "failed calls leave native untouched");
+        assertEq(psm.netUAssetMinted(), 0, "failed calls leave PSM ledger untouched");
+        assertEq(uAsset.balanceOf(address(router)), 0, "failed calls leave Router uAsset empty");
+        assertEq(uAsset.balanceOf(address(launcher)), 0, "failed calls leave launcher uAsset empty");
+    }
+
+    function test_CreditCombo_BindingAndRollback() external {
+        _wireCreditComboFixture(3 ether);
+        uint256 userCreditBefore = credit.balanceOf(user);
+
+        // Launcher binding: POLend must point at the Router's configured launcher before any move.
+        address wrongLauncher = address(0xD00D);
+        polend.setLauncher(wrongLauncher);
+        vm.prank(user);
+        vm.expectRevert(
+            abi.encodeWithSelector(ICreditComboProbe.CreditLauncherMismatch.selector, address(launcher), wrongLauncher)
+        );
+        combo.leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 3 ether, 1 ether);
+
+        assertEq(credit.balanceOf(user), userCreditBefore, "binding failure leaves user Credit");
+        assertEq(credit.allowance(user, address(polend)), 3 ether, "binding failure leaves allowance");
+        assertEq(credit.balanceOf(address(polend)), 0, "binding failure leaves POLend escrow empty");
+        (uint256 badVerse, uint256 badAmount, address badUser) = polend.creditSnapshot();
+        assertEq(badVerse, 0, "binding failure leaves POLend credit verse");
+        assertEq(badAmount, 0, "binding failure leaves POLend credit amount");
+        assertEq(badUser, address(0), "binding failure leaves POLend credit user");
+
+        // Partial preorder consumption after the Credit leg must roll back the whole composite call.
+        MockPreorderPartialLauncher partialLauncher = new MockPreorderPartialLauncher(address(uAsset));
+        vm.prank(owner);
+        router.setMemeverseLauncher(address(partialLauncher));
+        polend.setLauncher(address(partialLauncher));
+        uint256 preorderAmount = 1 ether;
+        uAsset.mint(user, preorderAmount);
+        vm.prank(user);
+        uAsset.approve(address(router), preorderAmount);
+        uint256 userUnderlyingBefore = underlying.balanceOf(user);
+
+        vm.prank(user);
+        vm.expectRevert(
+            abi.encodeWithSelector(GENESIS_U_ASSET_NOT_CONSUMED_SELECTOR, preorderAmount / 2, preorderAmount / 2)
+        );
+        combo.leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 3 ether, preorderAmount);
+
+        assertEq(credit.balanceOf(user), userCreditBefore, "partial preorder rollback restores user Credit");
+        assertEq(credit.allowance(user, address(polend)), 3 ether, "rollback restores Credit allowance");
+        assertEq(credit.balanceOf(address(polend)), 0, "rollback empties POLend Credit escrow");
+        assertEq(credit.balanceOf(address(router)), 0, "rollback keeps Router Credit empty");
+        assertEq(uAsset.balanceOf(address(router)), 0, "rollback keeps Router uAsset empty");
+        assertEq(uAsset.balanceOf(address(partialLauncher)), 0, "rollback keeps partial launcher empty");
+        assertEq(uAsset.balanceOf(address(launcher)), 0, "rollback keeps original launcher empty");
+        assertEq(uAsset.allowance(address(router), address(partialLauncher)), 0, "rollback clears permission");
+        assertEq(underlying.balanceOf(user), userUnderlyingBefore, "rollback leaves reserve untouched");
+
+        // PSM overflow after the Credit leg (mint above uint128) must also roll back the Credit leg.
+        vm.prank(owner);
+        router.setMemeverseLauncher(address(launcher));
+        polend.setLauncher(address(launcher));
+        uint256 userUAssetBefore = uAsset.balanceOf(user);
+        vm.prank(user);
+        vm.expectRevert(INVALID_PARAM_SELECTOR);
+        combo.leveragedGenesisWithCreditAndPreorderByPSM(VERSE_ID, 3 ether, address(underlying), 4e38);
+
+        assertEq(credit.balanceOf(user), userCreditBefore, "PSM overflow rollback restores user Credit");
+        assertEq(credit.allowance(user, address(polend)), 3 ether, "PSM overflow restores Credit allowance");
+        assertEq(credit.balanceOf(address(polend)), 0, "PSM overflow empties POLend Credit escrow");
+        assertEq(credit.balanceOf(address(router)), 0, "PSM overflow keeps Router Credit empty");
+        assertEq(uAsset.balanceOf(user), userUAssetBefore, "PSM overflow leaves user uAsset");
+        assertEq(uAsset.balanceOf(address(router)), 0, "PSM overflow leaves Router uAsset empty");
+        assertEq(uAsset.balanceOf(address(launcher)), 0, "PSM overflow leaves launcher uAsset empty");
+        assertEq(psm.netUAssetMinted(), 0, "PSM overflow rolls back the PSM ledger");
+        assertEq(underlying.allowance(address(router), address(psm)), 0, "PSM overflow clears reserve approval");
+        assertEq(uAsset.allowance(address(router), address(launcher)), 0, "PSM overflow clears launcher approval");
+    }
+
+    function test_CreditCombo_ZeroInputPrecedence() external {
+        _wireCreditComboFixture(3 ether);
+
+        vm.prank(user);
+        vm.expectRevert(IOutrunRouter.ZeroInput.selector);
+        combo.leveragedGenesisWithCreditAndPreorderByPSM{value: 1}(VERSE_ID, 0, address(underlying), 1 ether);
+
+        vm.prank(user);
+        vm.expectRevert(IOutrunRouter.ZeroInput.selector);
+        combo.leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 3 ether, 0);
+
+        assertEq(credit.allowance(user, address(polend)), 3 ether, "zero-input checks move no allowance");
+        assertEq(credit.balanceOf(address(polend)), 0, "zero-input checks move no credit");
+    }
+
+    function _assertLegacyLegRejected(bool leveragedFamily, bool preorderLeg) internal {
+        uint256 userUAsset = uAsset.balanceOf(user);
+        uAsset.mint(user, 4 ether);
+        vm.prank(user);
+        uAsset.approve(address(router), type(uint256).max);
+        assertGt(uAsset.balanceOf(user), userUAsset, "user received control uAsset");
+
+        bytes4 selector = leveragedFamily
+            ? IOutrunRouter.leveragedGenesisAndPreorder.selector
+            : IOutrunRouter.genesisAndPreorder.selector;
+        bytes memory controlCall = _encodeRawCombined(selector, 0, 0, 1 ether, 1 ether);
+        uint256 snap = vm.snapshotState();
+        vm.prank(user);
+        (bool controlOk, bytes memory controlRet) = address(router).call(controlCall);
+        assertTrue(controlOk, "valid UAsset control call must succeed");
+        assertEq(controlRet.length, 0, "valid UAsset control returns no data");
+        require(vm.revertToState(snap), "revert to the control snapshot");
+
+        uint8 genesisSource = preorderLeg ? 0 : 3;
+        uint8 preorderSource = preorderLeg ? 3 : 0;
+        uint256 creditBefore = credit.balanceOf(user);
+        uint256 polendCreditBefore = credit.balanceOf(address(polend));
+        uint256 launcherUAssetBefore = uAsset.balanceOf(address(launcher));
+        uint256 polendCreditAmountBefore;
+        address polendCreditUserBefore;
+        if (leveragedFamily) {
+            (, polendCreditAmountBefore, polendCreditUserBefore) = polend.creditSnapshot();
+        }
+
+        vm.prank(user);
+        (bool ok, bytes memory ret) =
+            address(router).call(_encodeRawCombined(selector, genesisSource, preorderSource, 1 ether, 1 ether));
+        assertFalse(ok, "retired Credit source must be rejected");
+        assertEq(ret.length, 0, "retired enum source must fail ABI decoding with empty data");
+        assertEq(credit.balanceOf(user), creditBefore, "rejected legacy call leaves user Credit");
+        assertEq(credit.balanceOf(address(polend)), polendCreditBefore, "rejected legacy call leaves POLend Credit");
+        assertEq(uAsset.balanceOf(address(launcher)), launcherUAssetBefore, "rejected legacy call leaves launcher");
+        if (leveragedFamily) {
+            (uint256 amountAfter, address userAfter) = _creditSnapshotAmountAndUser();
+            assertEq(amountAfter, polendCreditAmountBefore, "rejected legacy call leaves POLend credit amount");
+            assertEq(userAfter, polendCreditUserBefore, "rejected legacy call leaves POLend credit user");
+        }
+    }
+
+    function _creditSnapshotAmountAndUser() internal view returns (uint256 amount, address user_) {
+        (, amount, user_) = polend.creditSnapshot();
+    }
+
+    function test_CreditCombo_LegacySourceRejected() external {
+        _assertLegacyLegRejected(false, false);
+        _assertLegacyLegRejected(false, true);
+        _wirePolendFixture();
+        _assertLegacyLegRejected(true, false);
+        _assertLegacyLegRejected(true, true);
     }
 }
 
@@ -2461,30 +2661,6 @@ contract OutrunRouterConsumptionFailureTest is OutrunRouterCombinedEntryBase {
         assertEq(uAsset.allowance(address(router), address(polend)), 0, "no allowance residual");
     }
 
-    /// @notice Leveraged family, credit interest leg with a half-pulling POLend: the strict
-    ///         consumption assertion runs on the credit token and half the pulled credit stays on
-    ///         both dimensions.
-    function test_RevertWhen_CombinedLeveragedCreditLegPolendConsumesHalf() external {
-        _wirePolendFixture();
-        polend.setPullHalfCredit();
-        uint256 creditIn = 6e18;
-        uAsset.mint(user, 1e18);
-        uint256 userCreditBefore = credit.balanceOf(user);
-        uint256 userUAssetBefore = uAsset.balanceOf(user);
-
-        vm.startPrank(user);
-        uAsset.approve(address(router), type(uint256).max);
-        vm.expectRevert(abi.encodeWithSelector(GENESIS_U_ASSET_NOT_CONSUMED_SELECTOR, creditIn / 2, creditIn / 2));
-        router.leveragedGenesisAndPreorder(VERSE_ID, _fundCredit(creditIn), _fundUAsset(1e18), user);
-        vm.stopPrank();
-
-        assertEq(credit.balanceOf(address(polend)), 0, "half pull must roll back with the call");
-        assertEq(credit.balanceOf(user), userCreditBefore, "caller credit unchanged after rollback");
-        assertEq(credit.balanceOf(address(router)), 0, "router holds zero credit after rollback");
-        assertEq(credit.allowance(address(router), address(polend)), 0, "no credit allowance residual");
-        assertEq(uAsset.balanceOf(user), userUAssetBefore, "preorder pull must roll back with the call");
-    }
-
     /// @notice Path A (`genesisByPSM`) with a launcher that pulls the full mint and transfers a
     ///         tenth back: the router-side `_genesisTail` fires on the balance dimension with a
     ///         fully consumed allowance — the path-A twin of the SP-side transfer-back test.
@@ -2608,20 +2784,6 @@ contract OutrunRouterCombinedGuardTest is OutrunRouterCombinedEntryBase {
         assertEq(sy.balanceOf(user), userSYBefore, "source guard must fire before any SY is pulled");
     }
 
-    /// @notice The preorder leg rejects `Credit` on the leveraged family with the leveraged-family
-    ///         flag set, before any credit moves.
-    function test_RevertWhen_CombinedPreorderLegCreditSourceOnLeveragedFamily() external {
-        uint256 userCreditBefore = credit.balanceOf(user);
-
-        vm.prank(user);
-        vm.expectRevert(
-            abi.encodeWithSelector(IOutrunRouter.FundSourceNotAllowed.selector, IOutrunRouter.FundSource.Credit, true)
-        );
-        router.leveragedGenesisAndPreorder(VERSE_ID, _fundUAsset(1e18), _fundCredit(1e18), user);
-
-        assertEq(credit.balanceOf(user), userCreditBefore, "source guard must fire before any credit is pulled");
-    }
-
     /// @notice A UAsset-funded leg carrying `minUAssetMinted` (stake-only field) reverts
     ///         `FundFieldMustBeZero` before any funds move.
     function test_RevertWhen_CombinedUAssetLegWithMinUAssetMinted() external {
@@ -2671,22 +2833,6 @@ contract OutrunRouterCombinedGuardTest is OutrunRouterCombinedEntryBase {
         vm.stopPrank();
 
         assertEq(underlying.balanceOf(user), userUnderlyingBefore, "field guards must fire before any pull");
-    }
-
-    /// @notice A Credit-funded leg (leveraged family genesis) carrying a `token` reverts
-    ///         `FundFieldMustBeZero` before any credit moves.
-    function test_RevertWhen_CombinedCreditLegWithToken() external {
-        IOutrunRouter.FundInput memory bad = _fundCredit(1e18);
-        bad.token = address(underlying);
-        uint256 userCreditBefore = credit.balanceOf(user);
-
-        vm.prank(user);
-        vm.expectRevert(
-            abi.encodeWithSelector(IOutrunRouter.FundFieldMustBeZero.selector, IOutrunRouter.FundSource.Credit)
-        );
-        router.leveragedGenesisAndPreorder(VERSE_ID, bad, _fundUAsset(1e18), user);
-
-        assertEq(credit.balanceOf(user), userCreditBefore, "field guard must fire before any credit pull");
     }
 
     /// @notice Preorder-leg field violations (the existing field tests all hit the genesis leg):
