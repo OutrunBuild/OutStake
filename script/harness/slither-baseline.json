@@ -1,7 +1,7 @@
 {
   "version": 1,
   "tool": "slither",
-  "generated_at": "2026-10-29",
+  "generated_at": "2026-12-29",
   "target": "src",
   "findings": [
     {
@@ -95,11 +95,11 @@
       "key": "dead-code|src/usr/OutrunUSRVaultUpgradeable.sol|OutrunUSRVaultUpgradeable._withdraw(address,address,address,uint256,uint256) is never used and should be removed"
     },
     {
-      "id": "6c0b6358562f35ebaec37c52fa5f3591434530c324c76fe8ad9f29116f453e32",
+      "id": "a5d30e8fbc37eba649639797aaf3af6ff853a274436e06750e9e9b359329fc0c",
       "check": "divide-before-multiply",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L197-L201",
+      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L196-L200",
       "summary": "OutrunOFTUpgradeable._removeDust(uint256) performs a multiplication on the result of a division:",
       "key": "divide-before-multiply|src/assets/omnichain/OutrunOFTUpgradeable.sol|OutrunOFTUpgradeable._removeDust(uint256) performs a multiplication on the result of a division:"
     },
@@ -113,11 +113,11 @@
       "key": "divide-before-multiply|src/position/OutrunStakingPositionUpgradeable.sol|OutrunStakingPositionUpgradeable._rpow(uint256,uint256) performs a multiplication on the result of a division:"
     },
     {
-      "id": "2e2a60e4e9c57158e3967ad60ef566a7d185348113b05ce930a06349fc13d5cc",
+      "id": "c0de234a107e53a3fb602c433298f8d419287253a43b9f87c733b885a4ff9969",
       "check": "incorrect-equality",
       "impact": "Medium",
       "confidence": "High",
-      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L156-L171",
+      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L155-L170",
       "summary": "OutrunOFTUpgradeable._debit(address,uint256,uint256,uint32) uses a dangerous strict equality:",
       "key": "incorrect-equality|src/assets/omnichain/OutrunOFTUpgradeable.sol|OutrunOFTUpgradeable._debit(address,uint256,uint256,uint32) uses a dangerous strict equality:"
     },
@@ -158,11 +158,11 @@
       "key": "incorrect-equality|src/psm/OutrunPSMUpgradeable.sol|OutrunPSMUpgradeable.sweepFees() uses a dangerous strict equality:"
     },
     {
-      "id": "c21da04705846444df5a52b0301d39c0dc2562ec10c93c667ed41f7d71d1c686",
+      "id": "acdaa4bb9964c46fa04e1228c38e950e0024d937ff6d64aa08a0d2d952af22aa",
       "check": "incorrect-equality",
       "impact": "Medium",
       "confidence": "High",
-      "location": "src/router/OutrunRouter.sol#L704-L709",
+      "location": "src/router/OutrunRouter.sol#L724-L729",
       "summary": "OutrunRouter._approveExact(address,address,uint256) uses a dangerous strict equality:",
       "key": "incorrect-equality|src/router/OutrunRouter.sol|OutrunRouter._approveExact(address,address,uint256) uses a dangerous strict equality:"
     },
@@ -216,7 +216,7 @@
       "check": "shadowing-local",
       "impact": "Low",
       "confidence": "High",
-      "location": "src/router/interfaces/IOutrunRouter.sol#L456",
+      "location": "src/router/interfaces/IOutrunRouter.sol#L496",
       "summary": "IOutrunRouter.setMemeverseLauncher(address).memeverseLauncher shadows:",
       "key": "shadowing-local|src/router/interfaces/IOutrunRouter.sol|IOutrunRouter.setMemeverseLauncher(address).memeverseLauncher shadows:"
     },
@@ -225,25 +225,25 @@
       "check": "shadowing-local",
       "impact": "Low",
       "confidence": "High",
-      "location": "src/router/interfaces/IOutrunRouter.sol#L461",
+      "location": "src/router/interfaces/IOutrunRouter.sol#L501",
       "summary": "IOutrunRouter.setPolend(address).polend shadows:",
       "key": "shadowing-local|src/router/interfaces/IOutrunRouter.sol|IOutrunRouter.setPolend(address).polend shadows:"
     },
     {
-      "id": "a084a443e32fd6a444ea200689e5084f5bf933b9c2f7ac8834aae485456d8aa6",
+      "id": "baec9a78ebe22420b159f4fb1d0bbaf69a00694ea4e6a83bf2a89d3e674e1130",
       "check": "timestamp",
       "impact": "Low",
       "confidence": "Medium",
-      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L212-L222",
+      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L211-L221",
       "summary": "OutrunOFTUpgradeable._cappedSendableLD(OutrunRateLimiterUpgradeable.RateLimit) uses timestamp for comparisons",
       "key": "timestamp|src/assets/omnichain/OutrunOFTUpgradeable.sol|OutrunOFTUpgradeable._cappedSendableLD(OutrunRateLimiterUpgradeable.RateLimit) uses timestamp for comparisons"
     },
     {
-      "id": "1b0fc25327203341805641042cf3e23b86477a85dec5e624595e0d8d6324feb0",
+      "id": "c70b10047775dd7841394314a2f68722e715c73876e5fa619b95c3a1b40c5873",
       "check": "timestamp",
       "impact": "Low",
       "confidence": "Medium",
-      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L156-L171",
+      "location": "src/assets/omnichain/OutrunOFTUpgradeable.sol#L155-L170",
       "summary": "OutrunOFTUpgradeable._debit(address,uint256,uint256,uint32) uses timestamp for comparisons",
       "key": "timestamp|src/assets/omnichain/OutrunOFTUpgradeable.sol|OutrunOFTUpgradeable._debit(address,uint256,uint256,uint32) uses timestamp for comparisons"
     },
@@ -365,40 +365,49 @@
       "key": "unused-return|src/position/OutrunStakingPositionUpgradeable.sol|OutrunStakingPositionUpgradeable.initialize(address,address,address,address,uint256,uint256) ignores return value by (None,None,canonicalAssetDecimals) = IStandardizedYield(sy_).assetInfo()"
     },
     {
-      "id": "f05d9d11eb492ea634c853494b53587c84d8fea90003028a43fc5bba2ff980e0",
+      "id": "e1ac378a40b6ce1deab60b0c3ea51e68e58db8fba1035f09f39bb96c81d632b9",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/router/OutrunRouter.sol#L683-L694",
+      "location": "src/router/OutrunRouter.sol#L703-L714",
       "summary": "OutrunRouter._forwardGenesisToSP(address,address,uint256,address,uint256,uint256) ignores return value by IOutrunStakeManager(SP).stakeForGenesis(amountInSY,genesisUser,verseId,minUAssetMinted)",
       "key": "unused-return|src/router/OutrunRouter.sol|OutrunRouter._forwardGenesisToSP(address,address,uint256,address,uint256,uint256) ignores return value by IOutrunStakeManager(SP).stakeForGenesis(amountInSY,genesisUser,verseId,minUAssetMinted)"
     },
     {
-      "id": "1bd0c7a78bca459214af87216a57c0c35bb5071150790bcaf3bc60e6d39a6322",
+      "id": "d3f26e1ef6b70f816dd3447fe3e818e9c7173e0a730d1bac91a8b5af6bee24cd",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/router/OutrunRouter.sol#L580-L614",
+      "location": "src/router/OutrunRouter.sol#L595-L618",
       "summary": "OutrunRouter._runLeveragedGenesisLeg(address,uint256,IOutrunRouter.FundInput,address,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesis(verseId,f.amount,user)",
       "key": "unused-return|src/router/OutrunRouter.sol|OutrunRouter._runLeveragedGenesisLeg(address,uint256,IOutrunRouter.FundInput,address,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesis(verseId,f.amount,user)"
     },
     {
-      "id": "928bfe70488d5dd0be743f1b2fbe287ba537c7bd185b033cea98667284465f54",
+      "id": "8c1f502f8f619c3f35689bfd1d7a196192ca19f148e6514d7015895921623ca9",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/router/OutrunRouter.sol#L580-L614",
+      "location": "src/router/OutrunRouter.sol#L595-L618",
       "summary": "OutrunRouter._runLeveragedGenesisLeg(address,uint256,IOutrunRouter.FundInput,address,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesis(verseId,minted,user)",
       "key": "unused-return|src/router/OutrunRouter.sol|OutrunRouter._runLeveragedGenesisLeg(address,uint256,IOutrunRouter.FundInput,address,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesis(verseId,minted,user)"
     },
     {
-      "id": "2ee23c18ffedaf64d5eec46013aef76ca184efc00df6b028f01a10ed11d3238c",
+      "id": "55c6c6fcedec721e04478e87b5c0511f073e486f6dbfd08b7aa4f9cf0e197f82",
       "check": "unused-return",
       "impact": "Medium",
       "confidence": "Medium",
-      "location": "src/router/OutrunRouter.sol#L580-L614",
-      "summary": "OutrunRouter._runLeveragedGenesisLeg(address,uint256,IOutrunRouter.FundInput,address,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesisWithCredit(verseId,f.amount,user)",
-      "key": "unused-return|src/router/OutrunRouter.sol|OutrunRouter._runLeveragedGenesisLeg(address,uint256,IOutrunRouter.FundInput,address,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesisWithCredit(verseId,f.amount,user)"
+      "location": "src/router/OutrunRouter.sol#L284-L299",
+      "summary": "OutrunRouter.leveragedGenesisWithCreditAndPreorderByPSM(uint256,uint256,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesisWithCreditFor(verseId,creditAmount,msg.sender)",
+      "key": "unused-return|src/router/OutrunRouter.sol|OutrunRouter.leveragedGenesisWithCreditAndPreorderByPSM(uint256,uint256,address,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesisWithCreditFor(verseId,creditAmount,msg.sender)"
+    },
+    {
+      "id": "8220d9a97b873a918b5529f0ebd8440cd1e1f819d9f3bf8e78ec4b87d2fdcb16",
+      "check": "unused-return",
+      "impact": "Medium",
+      "confidence": "Medium",
+      "location": "src/router/OutrunRouter.sol#L272-L281",
+      "summary": "OutrunRouter.leveragedGenesisWithCreditAndPreorderByUAsset(uint256,uint256,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesisWithCreditFor(verseId,creditAmount,msg.sender)",
+      "key": "unused-return|src/router/OutrunRouter.sol|OutrunRouter.leveragedGenesisWithCreditAndPreorderByUAsset(uint256,uint256,uint256) ignores return value by IPOLendGenesis(polend_).leveragedGenesisWithCreditFor(verseId,creditAmount,msg.sender)"
     },
     {
       "id": "ebabe07e0a840c70faffdf981c2f727067f17200a0f61c638cd0eb595f883a64",
