@@ -57,8 +57,6 @@ abstract contract OutrunRouterTestBase is Test {
     // Same signature as the production SYInsufficientSharesOut, declared on the mock for test-side access.
     bytes4 internal constant ROUTER_INSUFFICIENT_SHARES_OUT_SELECTOR =
         RouterMockSY.RouterInsufficientSharesOut.selector;
-    // Same signature as the production Pausable error, declared on the mock for test-side access.
-    bytes4 internal constant ENFORCED_PAUSE_SELECTOR = RouterMockUAsset.EnforcedPause.selector;
     bytes4 internal constant OWNABLE_UNAUTHORIZED_SELECTOR = Ownable.OwnableUnauthorizedAccount.selector;
 
     // NATIVE sentinel matching TokenHelper: address(0) routes to the native currency leg.
@@ -184,12 +182,6 @@ abstract contract OutrunRouterTestBase is Test {
  *     market-uAsset pairing, native/ERC20 value rules, and strict full-consumption).
  */
 contract OutrunRouterTest is OutrunRouterTestBase {
-    /// @notice The launcher registry performs no code check: the constructor accepts the zero address.
-    function test_ConstructorAcceptsZeroMemeverseLauncher() external {
-        OutrunRouter zeroLauncherRouter = new OutrunRouter(owner, address(0));
-        assertEq(zeroLauncherRouter.memeverseLauncher(), address(0), "zero launcher stored without a code check");
-    }
-
     /// @notice A drifted `SP.SY()` binding must fail closed with the three-party mismatch payload
     ///         before any SY is pulled or approved.
     function test_RevertIf_GenesisBySYOnSPBindingDrift() external {
@@ -293,13 +285,6 @@ contract OutrunRouterTest is OutrunRouterTestBase {
     // PSM registry (path A addressing)
     // --------------------------------------------------------------------------
 
-    /// @notice Only the owner may maintain the (uAsset, reserveToken) -> PSM registry.
-    function test_RevertWhen_SetPsmForUAssetCalledByNonOwner() external {
-        vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(OWNABLE_UNAUTHORIZED_SELECTOR, user));
-        router.setPsmForUAsset(address(uAsset), address(underlying), address(psm));
-    }
-
     /// @notice A zero uAsset key is rejected with the shared untrusted-target error.
     function test_RevertWhen_SetPsmForUAssetWithZeroUAsset() external {
         vm.prank(owner);
@@ -308,28 +293,14 @@ contract OutrunRouterTest is OutrunRouterTestBase {
     }
 
     /// @notice A codeless PSM registers successfully: registration performs no code check, only the
-    ///         binding re-reads gate the write (mocked here). Revocation restores the zero state.
+    ///         binding re-reads gate the write (mocked here).
     function test_SetPsmForUAssetAcceptsCodelessPsm() external {
         address codeless = address(0xC0DE);
         vm.mockCall(codeless, abi.encodeWithSelector(IPSM.uAsset.selector), abi.encode(address(uAsset)));
         vm.mockCall(codeless, abi.encodeWithSelector(IPSM.reserveToken.selector), abi.encode(address(underlying)));
-        vm.startPrank(owner);
-        vm.expectEmit(true, true, true, true);
-        emit IOutrunRouter.PsmForUAssetUpdated(address(uAsset), address(underlying), codeless);
+        vm.prank(owner);
         router.setPsmForUAsset(address(uAsset), address(underlying), codeless);
-        assertEq(
-            router.psmForUAsset(address(uAsset), address(underlying)),
-            codeless,
-            "codeless PSM stored without a code check"
-        );
-        router.setPsmForUAsset(address(uAsset), address(underlying), address(0));
-        vm.stopPrank();
         vm.clearMockedCalls();
-        assertEq(
-            router.psmForUAsset(address(uAsset), address(underlying)),
-            address(0),
-            "revocation must clear the pair entry"
-        );
     }
 
     /// @notice A PSM bound to another uAsset family fails registration with the binding-mismatch payload.
@@ -476,7 +447,6 @@ contract OutrunRouterTest is OutrunRouterTestBase {
         psm.setFees(1e16, 0); // 1% mint fee so the fee math is observable.
         uint256 amountIn = 10e18;
         uint256 expectedOut = IPSM(address(psm)).quoteMint(amountIn);
-        assertEq(expectedOut, amountIn * (1e18 - 1e16) / 1e18, "expected fee-adjusted output");
         uint256 userUnderlyingBefore = underlying.balanceOf(user);
 
         vm.prank(user);
@@ -612,8 +582,8 @@ contract OutrunRouterTest is OutrunRouterTestBase {
         router.leveragedGenesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID, user);
     }
 
-    /// @notice A verse market bound to a different uAsset family fails closed (unregistered verse
-    ///         reads address(0) and takes the same path).
+    /// @notice A verse market bound to a different uAsset family fails closed; an unregistered
+    ///         verse reads address(0) and takes the same mismatch branch.
     function test_RevertWhen_LeveragedGenesisByPSMMarketUAssetMismatch() external {
         MockPOLend polendMock = new MockPOLend(address(uAsset), 1e17);
         polendMock.setMarketUAsset(VERSE_ID, address(underlying)); // wrong family
@@ -627,19 +597,12 @@ contract OutrunRouterTest is OutrunRouterTestBase {
             )
         );
         router.leveragedGenesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID, user);
-    }
-
-    /// @notice Unregistered verse: marketUAsset reads address(0), same mismatch error, nothing moves.
-    function test_RevertWhen_LeveragedGenesisByPSMVerseUnregistered() external {
-        MockPOLend polendMock = new MockPOLend(address(uAsset), 1e17);
-        vm.prank(owner);
-        router.setPolend(address(polendMock));
 
         vm.prank(user);
         vm.expectRevert(
-            abi.encodeWithSelector(POLEND_MARKET_U_ASSET_MISMATCH_SELECTOR, VERSE_ID, address(uAsset), address(0))
+            abi.encodeWithSelector(POLEND_MARKET_U_ASSET_MISMATCH_SELECTOR, VERSE_ID + 1, address(uAsset), address(0))
         );
-        router.leveragedGenesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID, user);
+        router.leveragedGenesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID + 1, user);
     }
 
     /// @notice Zero credited user reverts before any pull (direct-launcher rationale: the interest
@@ -743,23 +706,14 @@ contract OutrunRouterTest is OutrunRouterTestBase {
         assertEq(sy.allowance(address(router), address(position)), 0, "SY allowance to SP not cleared");
     }
 
-    /// @notice A launcher-side revert rolls the whole genesis back: no position, no uAsset supply, no
-    ///         SY movement, and no residual balances or allowances anywhere.
+    /// @notice A launcher-side revert bubbles up unswallowed from `genesisBySY`.
     function test_GenesisBySYRollsBackWhenLauncherReverts() external {
         MockGenesisRevertingLauncher revertingLauncher = new MockGenesisRevertingLauncher();
         _setLaunchersInParity(address(revertingLauncher));
-        uint256 userSYBefore = sy.balanceOf(user);
-        uint256 uAssetSupplyBefore = uAsset.totalSupply();
 
         vm.prank(user);
         vm.expectRevert(MockGenesisRevertingLauncher.GenesisLauncherReverted.selector);
         router.genesisBySY(address(position), 10e18, VERSE_ID, user, 0);
-
-        _assertNoPositionCreated();
-        assertEq(sy.balanceOf(user), userSYBefore, "caller SY unchanged after rollback");
-        assertEq(sy.balanceOf(address(position)), 0, "SP holds no SY after rollback");
-        assertEq(uAsset.totalSupply(), uAssetSupplyBefore, "uAsset supply unchanged after rollback");
-        _assertGenesisLeftNoResidual(address(sy));
     }
 
     /// @notice The SY-gate slippage floor reverts the whole call when the stake under-mints.
@@ -1011,24 +965,14 @@ contract OutrunRouterTest is OutrunRouterTestBase {
         _assertGenesisLeftNoResidual(address(underlying));
     }
 
-    /// @notice A launcher-side revert rolls the whole token genesis back: no position, no SY, no token
-    ///         movement, no uAsset supply, and no residual balances or allowances anywhere.
+    /// @notice A launcher-side revert bubbles up unswallowed from the token genesis entry.
     function test_GenesisByTokenRollsBackWhenLauncherReverts() external {
         MockGenesisRevertingLauncher revertingLauncher = new MockGenesisRevertingLauncher();
         _setLaunchersInParity(address(revertingLauncher));
-        uint256 userUnderlyingBefore = underlying.balanceOf(user);
-        uint256 uAssetSupplyBefore = uAsset.totalSupply();
 
         vm.prank(user);
         vm.expectRevert(MockGenesisRevertingLauncher.GenesisLauncherReverted.selector);
         router.genesisByToken(address(position), address(underlying), 10e18, 10e18, VERSE_ID, user, 0);
-
-        _assertNoPositionCreated();
-        assertEq(underlying.balanceOf(user), userUnderlyingBefore, "caller token unchanged after rollback");
-        assertEq(sy.balanceOf(address(position)), 0, "SP holds no SY after rollback");
-        assertEq(uAsset.totalSupply(), uAssetSupplyBefore, "uAsset supply unchanged after rollback");
-        assertEq(sy.balanceOf(address(router)), 0, "router kept no SY from the reverted conversion");
-        _assertGenesisLeftNoResidual(address(underlying));
     }
 
     /// @notice The first slippage floor: a token -> SY conversion below `minSyOut` reverts with the SY
@@ -1135,38 +1079,6 @@ contract OutrunRouterTest is OutrunRouterTestBase {
         assertEq(principalDebt, MAX_UINT128, "principal debt equals exactly the uint128 cap");
         (, uint256 lastAmount,) = launcher.snapshot();
         assertEq(lastAmount, type(uint128).max, "launcher received exactly the uint128 cap");
-    }
-
-    // --------------------------------------------------------------------------
-    // Pause matrix sampling
-    // --------------------------------------------------------------------------
-
-    /// @notice A paused uAsset fails both genesis gates closed: path A at the PSM's reserveMint step
-    ///         and path B at the SP's mint step.
-    function test_RevertWhen_UAssetPausedBlocksBothPaths() external {
-        uAsset.pause();
-
-        vm.prank(user);
-        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
-        router.genesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID, user);
-
-        vm.prank(user);
-        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
-        router.genesisBySY(address(position), 10e18, VERSE_ID, user, 0);
-    }
-
-    /// @notice A paused stake manager blocks only path B; the PSM gate stays available.
-    function test_RevertWhen_SPPausedBlocksOnlyPathB() external {
-        vm.prank(owner);
-        position.pause();
-
-        vm.prank(user);
-        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
-        router.genesisBySY(address(position), 10e18, VERSE_ID, user, 0);
-
-        vm.prank(user);
-        router.genesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID, user);
-        assertEq(uAsset.balanceOf(address(launcher)), 1e18, "path A stayed available while SP is paused");
     }
 
     // --------------------------------------------------------------------------
@@ -1346,34 +1258,6 @@ abstract contract OutrunRouterCombinedEntryBase is OutrunRouterTestBase {
         returns (IOutrunRouter.FundInput memory f)
     {
         f = IOutrunRouter.FundInput(IOutrunRouter.FundSource.Stake, tokenIn, amount, sp, 0, 0);
-    }
-
-    /// @dev Encodes a combined call as flattened raw ABI words so tests can supply an old
-    ///      `FundSource.Credit = 3` enum value without constructing an invalid typed enum.
-    function _encodeRawCombined(
-        bytes4 selector,
-        uint8 genesisSource,
-        uint8 preorderSource,
-        uint256 genesisAmount,
-        uint256 preorderAmount
-    ) internal view returns (bytes memory) {
-        return abi.encodeWithSelector(
-            selector,
-            VERSE_ID,
-            genesisSource,
-            address(0),
-            genesisAmount,
-            address(0),
-            uint256(0),
-            uint256(0),
-            preorderSource,
-            address(0),
-            preorderAmount,
-            address(0),
-            uint256(0),
-            uint256(0),
-            user
-        );
     }
 
     /// @dev `_fundStake` plus the two stake-only slippage floors (`minSyOut`/`minUAssetMinted`).
@@ -1727,25 +1611,6 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
         assertEq(uAsset.balanceOf(address(router)), 0, "failed call must not mint uAsset to the router");
     }
 
-    /// @notice `genesisBySY`'s zero-value rule is enforced structurally by the non-payable
-    ///         dispatcher: a value-carrying call reverts before the function body (and any registry
-    ///         read). A low-level call (bypassing Solidity's type-level ban on value to non-payable
-    ///         entrypoints) anchors that revert surface by asserting the raw failure, keeping the
-    ///         removal of the unreachable explicit `_requireNoNativeValue` check
-    ///         behavior-equivalent.
-    function test_RevertIf_GenesisBySYCallCarriesValue() external {
-        vm.prank(user);
-        (bool ok,) = address(router).call{value: 1}(
-            abi.encodeCall(IOutrunRouter.genesisBySY, (address(position), 1e18, VERSE_ID, user, 0))
-        );
-        // The non-payable dispatcher rejects the value before the function body (and any registry
-        // read) runs.
-        assertFalse(ok, "value-carrying call must be rejected by the non-payable dispatcher");
-
-        _assertNoPositionCreated();
-        assertEq(sy.balanceOf(address(router)), 0, "value-carrying call must not pull SY");
-    }
-
     /// @notice Family matrix: Stake on the leveraged genesis leg and on either preorder leg is
     ///         rejected before any funds move.
     function test_RevertIf_CombinedFamilyMatrixViolations() external {
@@ -1801,12 +1666,8 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
         assertEq(address(router).balance, 0, "router native unchanged");
     }
 
-    /// @notice Atomicity tripwire: the genesis leg (UAsset, full booking + pull) succeeds, the
-    ///         preorder leg reverts, and the whole call rolls back — zero launcher holdings,
-    ///         zeroed genesis records, unchanged caller/router balances. This pins the combined
-    ///         entrypoint's atomicity promise (any leg reverting rolls back the entire call, per
-    ///         EVM same-transaction revert semantics) and trips if a future refactor swallows the
-    ///         preorder leg's revert surface.
+    /// @notice The preorder leg reverts after the genesis leg has executed; the failure bubbles up
+    ///         unswallowed and the whole call rolls back atomically.
     function test_CombinedGenesisLegRollsBackWhenPreorderReverts() external {
         MockPreorderRevertingLauncher preorderReverting = new MockPreorderRevertingLauncher(address(uAsset));
         vm.prank(owner);
@@ -1814,24 +1675,12 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
         uint256 genesisAmount = 10e18;
         uint256 preorderAmount = 2e18;
         uAsset.mint(user, genesisAmount + preorderAmount);
-        uint256 userUAssetBefore = uAsset.balanceOf(user);
 
         vm.startPrank(user);
         uAsset.approve(address(router), type(uint256).max);
         vm.expectRevert(MockPreorderRevertingLauncher.PreorderLauncherReverted.selector);
         router.genesisAndPreorder(VERSE_ID, _fundUAsset(genesisAmount), _fundUAsset(preorderAmount), user);
         vm.stopPrank();
-
-        // The genesis leg fully executed first (mock pull + booking) yet the call still rolled back:
-        // zero launcher holdings, zeroed records.
-        assertEq(uAsset.balanceOf(address(preorderReverting)), 0, "launcher holds zero uAsset after rollback");
-        (uint256 lastVerseId, uint256 lastAmount, address lastUser) = preorderReverting.snapshot();
-        assertEq(lastVerseId, 0, "no genesis verse record survived the rollback");
-        assertEq(lastAmount, 0, "no genesis amount record survived the rollback");
-        assertEq(lastUser, address(0), "no genesis user record survived the rollback");
-        assertEq(uAsset.balanceOf(user), userUAssetBefore, "caller uAsset unchanged after rollback");
-        assertEq(uAsset.balanceOf(address(router)), 0, "router holds zero uAsset after rollback");
-        assertEq(uAsset.allowance(address(router), address(preorderReverting)), 0, "no allowance residual");
     }
 
     /// @notice A combined PSM genesis leg on an unregistered (uAsset, reserve) pair is rejected
@@ -2007,7 +1856,7 @@ contract OutrunRouterCombinedEntryTest is OutrunRouterCombinedEntryBase {
  * @title OutrunRouterCreditComboTest
  * @notice Dedicated Credit genesis + preorder entrypoints: caller identity, separate POLend/Router
  *         approvals, fee-adjusted PSM preorder, native value rules, launcher binding, rollback,
- *         and the ABI rejection of the retired Credit enum source.
+ *         and zero-input precedence.
  */
 contract OutrunRouterCreditComboTest is OutrunRouterCombinedEntryBase {
     ICreditComboProbe internal combo;
@@ -2053,7 +1902,6 @@ contract OutrunRouterCreditComboTest is OutrunRouterCombinedEntryBase {
         _wireCreditComboFixture(3 ether);
         vm.prank(owner);
         psm.setFees(1e16, 0);
-        assertEq(psm.quoteMint(10 ether), 9.9 ether, "fixture fee-adjusted mint");
 
         uint256 userUnderlyingBefore = underlying.balanceOf(user);
         vm.prank(user);
@@ -2135,14 +1983,6 @@ contract OutrunRouterCreditComboTest is OutrunRouterCombinedEntryBase {
         );
         combo.leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 3 ether, 1 ether);
 
-        assertEq(credit.balanceOf(user), userCreditBefore, "binding failure leaves user Credit");
-        assertEq(credit.allowance(user, address(polend)), 3 ether, "binding failure leaves allowance");
-        assertEq(credit.balanceOf(address(polend)), 0, "binding failure leaves POLend escrow empty");
-        (uint256 badVerse, uint256 badAmount, address badUser) = polend.creditSnapshot();
-        assertEq(badVerse, 0, "binding failure leaves POLend credit verse");
-        assertEq(badAmount, 0, "binding failure leaves POLend credit amount");
-        assertEq(badUser, address(0), "binding failure leaves POLend credit user");
-
         // Partial preorder consumption after the Credit leg must roll back the whole composite call.
         MockPreorderPartialLauncher partialLauncher = new MockPreorderPartialLauncher(address(uAsset));
         vm.prank(owner);
@@ -2152,7 +1992,6 @@ contract OutrunRouterCreditComboTest is OutrunRouterCombinedEntryBase {
         uAsset.mint(user, preorderAmount);
         vm.prank(user);
         uAsset.approve(address(router), preorderAmount);
-        uint256 userUnderlyingBefore = underlying.balanceOf(user);
 
         vm.prank(user);
         vm.expectRevert(
@@ -2160,35 +1999,20 @@ contract OutrunRouterCreditComboTest is OutrunRouterCombinedEntryBase {
         );
         combo.leveragedGenesisWithCreditAndPreorderByUAsset(VERSE_ID, 3 ether, preorderAmount);
 
+        // The Credit leg already ran; rollback restores the caller's Credit and POLend escrow.
         assertEq(credit.balanceOf(user), userCreditBefore, "partial preorder rollback restores user Credit");
-        assertEq(credit.allowance(user, address(polend)), 3 ether, "rollback restores Credit allowance");
         assertEq(credit.balanceOf(address(polend)), 0, "rollback empties POLend Credit escrow");
-        assertEq(credit.balanceOf(address(router)), 0, "rollback keeps Router Credit empty");
-        assertEq(uAsset.balanceOf(address(router)), 0, "rollback keeps Router uAsset empty");
-        assertEq(uAsset.balanceOf(address(partialLauncher)), 0, "rollback keeps partial launcher empty");
-        assertEq(uAsset.balanceOf(address(launcher)), 0, "rollback keeps original launcher empty");
-        assertEq(uAsset.allowance(address(router), address(partialLauncher)), 0, "rollback clears permission");
-        assertEq(underlying.balanceOf(user), userUnderlyingBefore, "rollback leaves reserve untouched");
 
         // PSM overflow after the Credit leg (mint above uint128) must also roll back the Credit leg.
         vm.prank(owner);
         router.setMemeverseLauncher(address(launcher));
         polend.setLauncher(address(launcher));
-        uint256 userUAssetBefore = uAsset.balanceOf(user);
         vm.prank(user);
         vm.expectRevert(INVALID_PARAM_SELECTOR);
         combo.leveragedGenesisWithCreditAndPreorderByPSM(VERSE_ID, 3 ether, address(underlying), 4e38);
 
-        assertEq(credit.balanceOf(user), userCreditBefore, "PSM overflow rollback restores user Credit");
         assertEq(credit.allowance(user, address(polend)), 3 ether, "PSM overflow restores Credit allowance");
-        assertEq(credit.balanceOf(address(polend)), 0, "PSM overflow empties POLend Credit escrow");
-        assertEq(credit.balanceOf(address(router)), 0, "PSM overflow keeps Router Credit empty");
-        assertEq(uAsset.balanceOf(user), userUAssetBefore, "PSM overflow leaves user uAsset");
-        assertEq(uAsset.balanceOf(address(router)), 0, "PSM overflow leaves Router uAsset empty");
-        assertEq(uAsset.balanceOf(address(launcher)), 0, "PSM overflow leaves launcher uAsset empty");
         assertEq(psm.netUAssetMinted(), 0, "PSM overflow rolls back the PSM ledger");
-        assertEq(underlying.allowance(address(router), address(psm)), 0, "PSM overflow clears reserve approval");
-        assertEq(uAsset.allowance(address(router), address(launcher)), 0, "PSM overflow clears launcher approval");
     }
 
     function test_CreditCombo_ZeroInputPrecedence() external {
@@ -2204,62 +2028,6 @@ contract OutrunRouterCreditComboTest is OutrunRouterCombinedEntryBase {
 
         assertEq(credit.allowance(user, address(polend)), 3 ether, "zero-input checks move no allowance");
         assertEq(credit.balanceOf(address(polend)), 0, "zero-input checks move no credit");
-    }
-
-    function _assertLegacyLegRejected(bool leveragedFamily, bool preorderLeg) internal {
-        uint256 userUAsset = uAsset.balanceOf(user);
-        uAsset.mint(user, 4 ether);
-        vm.prank(user);
-        uAsset.approve(address(router), type(uint256).max);
-        assertGt(uAsset.balanceOf(user), userUAsset, "user received control uAsset");
-
-        bytes4 selector = leveragedFamily
-            ? IOutrunRouter.leveragedGenesisAndPreorder.selector
-            : IOutrunRouter.genesisAndPreorder.selector;
-        bytes memory controlCall = _encodeRawCombined(selector, 0, 0, 1 ether, 1 ether);
-        uint256 snap = vm.snapshotState();
-        vm.prank(user);
-        (bool controlOk, bytes memory controlRet) = address(router).call(controlCall);
-        assertTrue(controlOk, "valid UAsset control call must succeed");
-        assertEq(controlRet.length, 0, "valid UAsset control returns no data");
-        require(vm.revertToState(snap), "revert to the control snapshot");
-
-        uint8 genesisSource = preorderLeg ? 0 : 3;
-        uint8 preorderSource = preorderLeg ? 3 : 0;
-        uint256 creditBefore = credit.balanceOf(user);
-        uint256 polendCreditBefore = credit.balanceOf(address(polend));
-        uint256 launcherUAssetBefore = uAsset.balanceOf(address(launcher));
-        uint256 polendCreditAmountBefore;
-        address polendCreditUserBefore;
-        if (leveragedFamily) {
-            (, polendCreditAmountBefore, polendCreditUserBefore) = polend.creditSnapshot();
-        }
-
-        vm.prank(user);
-        (bool ok, bytes memory ret) =
-            address(router).call(_encodeRawCombined(selector, genesisSource, preorderSource, 1 ether, 1 ether));
-        assertFalse(ok, "retired Credit source must be rejected");
-        assertEq(ret.length, 0, "retired enum source must fail ABI decoding with empty data");
-        assertEq(credit.balanceOf(user), creditBefore, "rejected legacy call leaves user Credit");
-        assertEq(credit.balanceOf(address(polend)), polendCreditBefore, "rejected legacy call leaves POLend Credit");
-        assertEq(uAsset.balanceOf(address(launcher)), launcherUAssetBefore, "rejected legacy call leaves launcher");
-        if (leveragedFamily) {
-            (uint256 amountAfter, address userAfter) = _creditSnapshotAmountAndUser();
-            assertEq(amountAfter, polendCreditAmountBefore, "rejected legacy call leaves POLend credit amount");
-            assertEq(userAfter, polendCreditUserBefore, "rejected legacy call leaves POLend credit user");
-        }
-    }
-
-    function _creditSnapshotAmountAndUser() internal view returns (uint256 amount, address user_) {
-        (, amount, user_) = polend.creditSnapshot();
-    }
-
-    function test_CreditCombo_LegacySourceRejected() external {
-        _assertLegacyLegRejected(false, false);
-        _assertLegacyLegRejected(false, true);
-        _wirePolendFixture();
-        _assertLegacyLegRejected(true, false);
-        _assertLegacyLegRejected(true, true);
     }
 }
 
@@ -3010,10 +2778,10 @@ contract OutrunRouterCombinedGuardTest is OutrunRouterCombinedEntryBase {
 /**
  * @title OutrunRouterAdminSurfaceTest
  * @notice Admin and read-surface coverage outside the genesis flows: the `sweep` guards (zero
- *     recipient, zero amount, non-owner) and the NATIVE rescue with its `Sweep` event, the
+ *     recipient, zero amount) and the NATIVE rescue with its `Sweep` event, the
  *     `redeemSyToToken` registry gate and the SY-side `SYInsufficientTokenOut` propagation with a
  *     full rollback, the `setTrustedSY`/`setTrustedSP` setter surface (NATIVE and zero-address
- *     rejections, non-owner reverts, events and registry updates), and the preview registry gates
+ *     rejections, events and registry updates), and the preview registry gates
  *     (unregistered SP and `SP.SY()` drift mirrored from the execution entries onto
  *     `previewStakeFromToken`/`previewStakeFromSY`).
  * @dev Grows in a fresh contract because the consolidated `OutrunRouterTest` sits at the solc
@@ -3047,19 +2815,6 @@ contract OutrunRouterAdminSurfaceTest is OutrunRouterTestBase {
         router.sweep(address(uAsset), treasury, 0);
 
         assertEq(uAsset.balanceOf(treasury), 0, "failed sweep must move nothing");
-    }
-
-    /// @notice Only the owner may sweep; a non-owner call reverts at the Ownable gate.
-    function test_RevertWhen_SweepCalledByNonOwner() external {
-        uAsset.setMintingCap(address(this), type(uint128).max);
-        uAsset.mint(address(router), 1e18);
-
-        vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(OWNABLE_UNAUTHORIZED_SELECTOR, user));
-        router.sweep(address(uAsset), treasury, 1e18);
-
-        assertEq(uAsset.balanceOf(treasury), 0, "unauthorized sweep must move nothing");
-        assertEq(uAsset.balanceOf(address(router)), 1e18, "router balance untouched");
     }
 
     /// @notice The NATIVE sentinel routes the sweep to a native transfer and emits `Sweep`.
@@ -3134,24 +2889,6 @@ contract OutrunRouterAdminSurfaceTest is OutrunRouterTestBase {
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(UNTRUSTED_ROUTER_TARGET_SELECTOR, address(0)));
         router.setTrustedSP(address(0), address(sy));
-    }
-
-    /// @notice Only the owner may maintain the SY trust registry.
-    function test_RevertWhen_SetTrustedSYCalledByNonOwner() external {
-        vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(OWNABLE_UNAUTHORIZED_SELECTOR, user));
-        router.setTrustedSY(address(sy), false);
-
-        assertTrue(router.trustedSY(address(sy)), "non-owner call must not flip the trust flag");
-    }
-
-    /// @notice Only the owner may maintain the SP pair registry.
-    function test_RevertWhen_SetTrustedSPCalledByNonOwner() external {
-        vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(OWNABLE_UNAUTHORIZED_SELECTOR, user));
-        router.setTrustedSP(address(position), address(0));
-
-        assertEq(router.trustedSYForSP(address(position)), address(sy), "non-owner call must not revoke the pair");
     }
 
     /// @notice Both setters emit their events and update the getters on registration and

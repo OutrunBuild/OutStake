@@ -15,12 +15,12 @@ import {RouterMockSY, RouterMockERC20, RouterMockUAsset} from "./mocks/RouterMoc
 
 /**
  * @title OutrunRouterFuzzTest
- * @notice Router fuzz coverage over amount ranges: the CDP-gate genesis path (`genesisBySY`)
- *     mints at value parity (debt equals collateral at the mock rate, SP holds the staked SY,
+ * @notice Router amount-sweep coverage: the CDP-gate genesis path (`genesisBySY`) mints at value
+ *     parity over edge amounts (debt equals collateral at the mock rate, SP holds the staked SY,
  *     launcher consumes the full mint), and the PSM-gate genesis path (`genesisByPSM`)
  *     deterministically forwards the fee-adjusted face-value mint in full.
- *     Deterministic edges, registry reverts, native-leg value contracts, and pause behavior live in
- *     the OutrunRouterUpgradeable.t.sol suite; this file only sweeps randomized amounts. The combined
+ *     Deterministic edges, registry reverts, and native-leg value contracts live in the
+ *     OutrunRouterUpgradeable.t.sol suite; this file sweeps amount ranges. The combined
  *     entrypoint `genesisAndPreorder` is swept the same way: UAsset+UAsset legs must each credit the
  *     launcher in full with zero router residual, and the PSM preorder leg must book exactly its
  *     `quoteMint` output across reserve ranges. The leveraged-family combined entrypoint
@@ -95,10 +95,18 @@ contract OutrunRouterFuzzTest is Test {
     }
 
     /// @notice The CDP-gate genesis path mints debt at value parity and leaves the SP holding the
-    ///         staked SY while the launcher consumes the full mint (identity mock rate).
-    function testFuzz_GenesisBySYMintsAtValueParity(uint256 syAmount) external {
-        syAmount = bound(syAmount, 2e18, 1000e18);
+    ///         staked SY while the launcher consumes the full mint (identity mock rate) across
+    ///         edge amounts.
+    function test_GenesisBySYMintsAtValueParity() external {
+        uint256[4] memory amounts = [uint256(2e18), 10e18, 100e18, 1000e18];
+        for (uint256 i = 0; i < amounts.length; ++i) {
+            uint256 snapshot = vm.snapshotState();
+            _assertGenesisBySYMintsAtValueParity(amounts[i]);
+            require(vm.revertToState(snapshot), "revert to snapshot");
+        }
+    }
 
+    function _assertGenesisBySYMintsAtValueParity(uint256 syAmount) internal {
         vm.prank(user);
         router.genesisBySY(address(position), syAmount, VERSE_ID, user, syAmount);
 
@@ -112,13 +120,15 @@ contract OutrunRouterFuzzTest is Test {
     }
 
     /// @notice The PSM-gate genesis path conserves the reserve and forwards the full deterministic
-    ///         mint across input ranges: quoteMint == executed output, the caller pays exactly
-    ///         `amountIn`, the PSM holds the reserve, and the launcher receives everything minted.
+    ///         fee-adjusted mint across input ranges: quoteMint == executed output, the caller pays
+    ///         exactly `amountIn`, the PSM holds the reserve, and the launcher receives everything
+    ///         minted.
     function testFuzz_GenesisByPSMForwardsFullDeterministicMint(uint256 amountIn) external {
         // Upper bound stays below the caller's 1e24 fixture balance.
         amountIn = bound(amountIn, 1e6, 1e23);
+        vm.prank(owner);
+        psm.setFees(1e16, 0); // 1% mint fee so fee rounding is exercised across amounts.
         uint256 expectedOut = IPSM(address(psm)).quoteMint(amountIn);
-        assertEq(expectedOut, amountIn, "zero-fee 18-dec reserve must quote 1:1 face value");
         uint256 userUnderlyingBefore = underlying.balanceOf(user);
 
         vm.prank(user);
@@ -126,10 +136,10 @@ contract OutrunRouterFuzzTest is Test {
 
         assertEq(underlying.balanceOf(user), userUnderlyingBefore - amountIn, "caller did not pay the full reserve");
         assertEq(underlying.balanceOf(address(psm)), amountIn, "PSM holds the taken reserve");
-        assertEq(IPSM(address(psm)).netUAssetMinted(), amountIn, "PSM net minted ledger");
-        assertEq(uAsset.balanceOf(address(launcher)), amountIn, "launcher holds the full minted uAsset");
+        assertEq(IPSM(address(psm)).netUAssetMinted(), expectedOut, "PSM net minted ledger");
+        assertEq(uAsset.balanceOf(address(launcher)), expectedOut, "launcher holds the full minted uAsset");
         (, uint256 lastAmount,) = launcher.snapshot();
-        assertEq(lastAmount, amountIn, "launcher received the minted amount");
+        assertEq(lastAmount, expectedOut, "launcher received the minted amount");
         assertEq(uAsset.balanceOf(address(router)), 0, "router kept residual uAsset");
         assertEq(uAsset.allowance(address(router), address(launcher)), 0, "launcher allowance not cleared");
         assertEq(underlying.allowance(address(router), address(psm)), 0, "PSM reserve allowance not cleared");
@@ -148,10 +158,14 @@ contract OutrunRouterFuzzTest is Test {
         assertEq(uAsset.balanceOf(address(router)), 0, "no uAsset residual on router");
     }
 
-    /// @notice Combined PSM preorder fee-math sweep: the booked preorder amount always equals quoteMint.
+    /// @notice Combined PSM preorder fee-math sweep: across reserve ranges the booked preorder
+    ///         amount always equals quoteMint under a non-zero PSM mint fee.
     function testFuzz_CombinedPsmPreorderFeeMath(uint96 reserveIn) external {
-        // Upper bound stays at the caller's 1e24 underlying fixture balance.
-        reserveIn = uint96(bound(reserveIn, 1, 1e24));
+        // Lower bound keeps the 1% fee output non-zero (PSM mint rejects a zero output);
+        // upper bound stays at the caller's 1e24 underlying fixture balance.
+        reserveIn = uint96(bound(reserveIn, 1e4, 1e24));
+        vm.prank(owner);
+        psm.setFees(1e16, 0); // 1% mint fee so fee rounding is exercised across reserve amounts.
         uAsset.mint(user, 1e24);
         vm.startPrank(user);
         uAsset.approve(address(router), type(uint256).max);

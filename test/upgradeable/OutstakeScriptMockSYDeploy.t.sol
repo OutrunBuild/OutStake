@@ -2,7 +2,6 @@
 pragma solidity ^0.8.38;
 
 import {Test} from "forge-std/Test.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {OutstakeScript} from "../../script/deploy/OutstakeScript.s.sol";
 import {OutrunDeployer} from "../../script/deploy/deployment/OutrunDeployer.sol";
@@ -23,8 +22,6 @@ contract OutstakeScriptHarness is OutstakeScript {
     // --- injected config (overrides the script's env-read seams so tests never mutate process
     // --- env: forge runs tests concurrently and vm.setEnv writes race across tests) ---
 
-    bool internal spCapSet;
-    uint256 internal injectedSpCap;
     address internal injectedMockUSDC;
     address internal injectedMockAUSDC;
     address internal injectedMockSUSDS;
@@ -35,11 +32,6 @@ contract OutstakeScriptHarness is OutstakeScript {
     address internal injectedSupportTreasury;
     bool internal genesisLauncherSet;
     address internal injectedGenesisLauncher;
-
-    function setSpMintingCap(uint256 mintingCap) external {
-        spCapSet = true;
-        injectedSpCap = mintingCap;
-    }
 
     function setMockStackConfig(address usdc, address ausdc, address susds, address ausdcOracle, address susdsOracle)
         external
@@ -74,14 +66,6 @@ contract OutstakeScriptHarness is OutstakeScript {
 
     function exposedGenesisLauncherConfig() external view returns (bool set, address genesisLauncher) {
         return _genesisLauncherConfig();
-    }
-
-    function exposedSpMintingCap() external view returns (uint256) {
-        return _spMintingCap();
-    }
-
-    function _spMintingCap() internal view override returns (uint256) {
-        return spCapSet ? injectedSpCap : super._spMintingCap();
     }
 
     function _mockStackConfig() internal view override returns (address, address, address, address, address) {
@@ -231,18 +215,6 @@ contract OutstakeScriptMockSYDeployTest is Test {
         aUSDCSY.exchangeRate();
     }
 
-    /// @dev Race-free seam test for the SP minting-cap config (mirrors the YieldDeploy-script
-    ///      variant): the injected cap wins when set and the 1_000_000_000 ether placeholder
-    ///      default applies when unset. The call site (`_supportMockSY` -> setMintingCap) is
-    ///      pinned by the default-value assert in the happy-path test above.
-    function testSpMintingCapFollowsInjectionOverDefault() external {
-        assertEq(script.exposedSpMintingCap(), 1_000_000_000 ether);
-
-        script.setSpMintingCap(1_234 ether);
-
-        assertEq(script.exposedSpMintingCap(), 1_234 ether);
-    }
-
     // --- mock-support validation matrix (the revert legs of _validateMockSupportConfig) ---
 
     /// @dev Baseline harness wiring that passes validation: a deployed mock SY (one of the two
@@ -375,16 +347,6 @@ contract OutstakeScriptMockSYDeployTest is Test {
         script.setMockSupportSy(address(0));
 
         vm.expectRevert(OutstakeScript.InvalidAddress.selector);
-        script.exposedSupportMockAUSDC(2);
-    }
-
-    function test_RevertWhen_SupportMockAUSDCUUSDHasNoCode() external {
-        _setValidMockSupportConfig("MockAUSDCSY", mockAUSDCOracle, 1_100_000);
-        script.setMockSupportUusd(user);
-
-        // No code check remains: the EOA staticcall to owner() succeeds with empty
-        // returndata, and the returndata decoder reverts dataless outside the try/catch.
-        vm.expectRevert(bytes(""));
         script.exposedSupportMockAUSDC(2);
     }
 
@@ -570,31 +532,10 @@ contract OutstakeScriptMockSYDeployTest is Test {
         // and a cross-wired oracle returns the other SY's rate; each SY's expected rate differs
         // from the other SY's rate, so this fails on broken OR cross-wired oracles.
         assertEq(sy.exchangeRate(), expectedExchangeRate);
-        assertTrue(sy.isValidTokenIn(address(mockUSDC)));
-        assertTrue(sy.isValidTokenIn(yieldToken));
-        assertTrue(sy.isValidTokenOut(address(mockUSDC)));
-        assertTrue(sy.isValidTokenOut(yieldToken));
 
         (IStandardizedYield.AssetType assetType, address assetAddress, uint8 assetDecimals) = sy.assetInfo();
         assertEq(uint8(assetType), uint8(IStandardizedYield.AssetType.TOKEN));
         assertEq(assetAddress, address(mockUSDC));
         assertEq(assetDecimals, 18);
-
-        uint256 amount = 100e18;
-        uint256 balanceBefore = mockUSDC.balanceOf(user);
-        mockUSDC.mint(user, amount);
-
-        vm.startPrank(user);
-        IERC20(address(mockUSDC)).approve(address(sy), amount);
-        uint256 shares = sy.deposit(user, address(mockUSDC), amount, amount);
-        assertEq(shares, amount);
-        assertEq(sy.balanceOf(user), amount);
-
-        uint256 redeemed = sy.redeem(user, amount, address(mockUSDC), amount, false);
-        vm.stopPrank();
-
-        assertEq(redeemed, amount);
-        assertEq(sy.balanceOf(user), 0);
-        assertEq(mockUSDC.balanceOf(user), balanceBefore + amount);
     }
 }

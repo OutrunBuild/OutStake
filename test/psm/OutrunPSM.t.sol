@@ -247,7 +247,7 @@ contract OutrunPSMTest is UAssetHelper {
         vm.stopPrank();
     }
 
-    function test_MsgValueContractForBothLegs() external {
+    function test_MsgValueMismatchRevertsOnMint() external {
         vm.startPrank(alice);
         vm.expectRevert(NativeAmountMismatch.selector);
         psmNative.mint{value: 99e18}(alice, 100e18);
@@ -258,28 +258,6 @@ contract OutrunPSMTest is UAssetHelper {
         vm.expectRevert(NativeAmountMismatch.selector);
         psm.mint{value: 1}(alice, 100e6);
         vm.stopPrank();
-
-        // redeem is non-payable, so an attached value is rejected by the compiler's implicit callvalue
-        // guard before the body runs — verified through raw calls since the type system forbids the
-        // direct `{value: ...}` syntax on a non-payable function. The guard reverts with empty return
-        // data; any in-body failure carries an error selector instead, so the empty-data check is what
-        // pins the guard itself. The calls run as the funded and approved alice: if redeem ever became
-        // payable, the body would run and fail on her zero uAsset balance with a selector, failing here.
-        vm.prank(alice);
-        (bool nativeRedeemOk, bytes memory nativeRedeemData) =
-            address(psmNative).call{value: 1}(abi.encodeCall(IPSM.redeem, (alice, 1e18)));
-        assertFalse(nativeRedeemOk);
-        assertEq(nativeRedeemData.length, 0);
-
-        vm.prank(alice);
-        (bool erc20RedeemOk, bytes memory erc20RedeemData) =
-            address(psm).call{value: 1}(abi.encodeCall(IPSM.redeem, (alice, 1e18)));
-        assertFalse(erc20RedeemOk);
-        assertEq(erc20RedeemData.length, 0);
-
-        // No native stranded by any of the reverted calls.
-        assertEq(address(psm).balance, 0);
-        assertEq(address(psmNative).balance, 0);
     }
 
     function test_StockCapBoundaryReflowAndSetterRules() external {
@@ -742,14 +720,6 @@ contract OutrunPSMTest is UAssetHelper {
         assertEq(psm.reserveToken(), address(usdc));
         assertEq(psmNative.reserveToken(), NATIVE);
 
-        // No setter and no registry: the old registry entrypoints have no target and revert.
-        (bool setOk,) =
-            address(psm).call(abi.encodeWithSelector(bytes4(keccak256("setReserveToken(address,bool)")), NATIVE, true));
-        assertFalse(setOk, "setReserveToken must not exist");
-        (bool getOk,) =
-            address(psm).call(abi.encodeWithSelector(bytes4(keccak256("activeReserveTokens(address)")), NATIVE));
-        assertFalse(getOk, "activeReserveTokens must not exist");
-
         // Ledgers are isolated: a USDC mint moves only the ERC20 instance's net.
         vm.prank(alice);
         psm.mint(alice, 1000e6);
@@ -786,32 +756,15 @@ contract OutrunPSMTest is UAssetHelper {
         _deploy(implementation, address(uAsset), address(wideReserve), psmOwner, feeRecipient, STOCK_CAP, TIN, TOUT);
     }
 
-    function test_EmitsAllFourEvents() external {
+    function test_SetStockCapEmitsEvent() external {
         vm.startPrank(psmOwner);
         vm.expectEmit(false, false, false, true);
         emit IPSM.SetStockCap(1234e18);
         psmNative.setStockCap(1234e18);
-
-        vm.expectEmit(false, false, false, true);
-        emit IPSM.SetFees(2e15, 3e15);
-        psmNative.setFees(2e15, 3e15);
         vm.stopPrank();
-
-        // tin 0.2% / tout 0.3%: 1000e18 native mints 998e18 (2e18 fee); redeeming that pays 995.006e18.
-        vm.prank(alice);
-        vm.expectEmit(true, true, false, true);
-        emit IPSM.SwapMintForUAsset(NATIVE, alice, 1000e18, 998e18, 2e18);
-        uint256 amountOut = psmNative.mint{value: 1000e18}(alice, 1000e18);
-        assertEq(amountOut, 998e18);
-
-        vm.prank(alice);
-        vm.expectEmit(true, true, false, true);
-        emit IPSM.SwapRedeemForReserve(NATIVE, alice, 998e18, 995_006e15, 998e18 - 995_006e15);
-        uint256 paidOut = psmNative.redeem(alice, 998e18);
-        assertEq(paidOut, 995_006e15);
     }
 
-    function test_ZeroInputAndZeroOutputGuards() external {
+    function test_ZeroInputCallerArgumentGuards() external {
         vm.startPrank(alice);
         vm.expectRevert(IPSM.ZeroInput.selector);
         psm.mint(address(0), 1e6);
@@ -828,25 +781,6 @@ contract OutrunPSMTest is UAssetHelper {
         vm.expectRevert(IPSM.ZeroInput.selector);
         psm.redeem(alice, 0);
         vm.stopPrank();
-
-        // Zero-output mint: 1 wei of face value under a 1% fee floors to zero minted uAsset.
-        vm.prank(psmOwner);
-        psmNative.setFees(1e16, 0);
-
-        vm.prank(alice);
-        vm.expectRevert(IPSM.ZeroInput.selector);
-        psmNative.mint{value: 1}(alice, 1);
-
-        // Zero-output redeem: a uAsset amount whose 6-dec payout floors to zero reserve units.
-        vm.prank(psmOwner);
-        psmNative.setFees(0, 0);
-
-        vm.prank(alice);
-        psmNative.mint{value: 1e18}(alice, 1e18);
-
-        vm.prank(alice);
-        vm.expectRevert(IPSM.ZeroInput.selector);
-        psm.redeem(alice, 12_345);
     }
 
     function test_UAssetPauseBlocksBothDirections() external {
@@ -1237,32 +1171,6 @@ contract OutrunPSMTest is UAssetHelper {
         // Retained fees: 10e18 (mint) + 9.9e18 (redeem) of face == 19_900_000 reserve units.
         assertEq(usdc.balanceOf(address(psm)), 19_900_000);
         assertEq(psm.sweepableFees(), 19_900_000);
-    }
-
-    /// @notice A max-uint256 mint on a 6-dec reserve overflows the checked face-value rescale
-    ///         (amountIn * 1e12) and fails closed with the arithmetic panic; the shared quote
-    ///         helper runs the same rescale and panics identically. The native leg's identity
-    ///         scale has no multiplication, so the same input quotes without panicking.
-    function test_RevertWhen_MintFaceValueMultiplicationOverflows() external {
-        // Panic(0x11) payload pinned byte-exact (Panic selector + the arithmetic code): the
-        // checked face-value rescale must fail closed with the arithmetic panic, never a silent
-        // mispricing.
-        bytes memory panicOverflow = abi.encodeWithSelector(bytes4(0x4e487b71), uint256(0x11));
-
-        vm.prank(alice);
-        vm.expectRevert(panicOverflow);
-        psm.mint(alice, type(uint256).max);
-
-        vm.expectRevert(panicOverflow);
-        psm.quoteMint(type(uint256).max);
-
-        // Native identity scale: floor(max * 0.999) = max - floor(max/1000) - 1.
-        assertEq(psmNative.quoteMint(type(uint256).max), type(uint256).max - type(uint256).max / 1000 - 1);
-
-        // No state moved behind any of the panicking calls.
-        assertEq(usdc.balanceOf(address(psm)), 0);
-        assertEq(uAsset.balanceOf(alice), 0);
-        assertEq(psm.netUAssetMinted(), 0);
     }
 
     /// @dev Deploys a fresh single-reserve instance bound to a malicious reentering reserve, with

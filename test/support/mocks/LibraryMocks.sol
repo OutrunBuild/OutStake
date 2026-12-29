@@ -1,20 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.38;
 
-import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {AaveAdapterLib} from "../../../src/libraries/AaveAdapterLib.sol";
 import {WadRayMath} from "../../../src/libraries/WadRayMath.sol";
-
-/// @notice Mock contract exposing guarded actions for ReentrancyGuard tests.
-contract MockGuarded is ReentrancyGuardTransient {
-    function guardedAction() external nonReentrant returns (uint256) {
-        return 42;
-    }
-
-    function tryReenter() external nonReentrant {
-        this.guardedAction(); // should revert
-    }
-}
 
 /// @notice Helper contract that forwards calls to WadRayMath so reverts are testable via external calls.
 contract WadRayMathHelper {

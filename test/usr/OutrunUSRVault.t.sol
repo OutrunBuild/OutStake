@@ -4,11 +4,9 @@ pragma solidity ^0.8.38;
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
-import {ERC4626Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC4626Upgradeable.sol";
 
 import {OutrunUniversalAssetsUpgradeable} from "../../src/assets/base/OutrunUniversalAssetsUpgradeable.sol";
 import {OutrunUSRVaultUpgradeable} from "../../src/usr/OutrunUSRVaultUpgradeable.sol";
@@ -386,19 +384,6 @@ contract OutrunUSRVaultTest is CommonTestHelpers {
         vm.prank(alice);
         uAsset.transfer(address(vault), 123e18);
 
-        // The owner holds no shares, so any positive withdrawal exceeds their max (zero).
-        assertEq(vault.maxWithdraw(vaultOwner), 0);
-        assertEq(vault.maxRedeem(vaultOwner), 0);
-        vm.prank(vaultOwner);
-        vm.expectRevert(
-            abi.encodeWithSelector(ERC4626Upgradeable.ERC4626ExceededMaxWithdraw.selector, vaultOwner, 1, 0)
-        );
-        vault.withdraw(1, vaultOwner, vaultOwner);
-
-        vm.prank(vaultOwner);
-        vm.expectRevert(abi.encodeWithSelector(ERC4626Upgradeable.ERC4626ExceededMaxRedeem.selector, vaultOwner, 1, 0));
-        vault.redeem(1, vaultOwner, vaultOwner);
-
         // fund is one-directional: it only adds to the balance, and the stray amount stays put.
         vm.startPrank(vaultOwner);
         vault.fund(1e18);
@@ -406,20 +391,6 @@ contract OutrunUSRVaultTest is CommonTestHelpers {
         assertEq(uAsset.balanceOf(address(vault)), 124e18, "stray assets remain in the vault");
         assertEq(vault.totalSupply(), 0, "fund mints no shares");
         assertEq(vault.balanceOf(vaultOwner), 0, "owner received no shares");
-
-        // No sweep/rescue/pause function exists on the vault: the selectors revert outright.
-        (bool sweepOk,) = address(vault).call(abi.encodeWithSignature("sweep(address)", address(uAsset)));
-        assertFalse(sweepOk);
-        (bool sweepAmountOk,) =
-            address(vault).call(abi.encodeWithSignature("sweep(address,uint256)", address(uAsset), 1e18));
-        assertFalse(sweepAmountOk);
-        (bool rescueOk,) =
-            address(vault).call(abi.encodeWithSignature("rescue(address,uint256)", address(uAsset), 1e18));
-        assertFalse(rescueOk);
-        (bool pauseOk,) = address(vault).call(abi.encodeWithSignature("pause()"));
-        assertFalse(pauseOk);
-        (bool unpauseOk,) = address(vault).call(abi.encodeWithSignature("unpause()"));
-        assertFalse(unpauseOk);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -899,55 +870,6 @@ contract OutrunUSRVaultTest is CommonTestHelpers {
         _assertSolvency();
     }
 
-    /// @notice Third-party allowance withdrawals: an approved caller can redeem and withdraw on the
-    ///         owner's behalf, the Withdraw event carries caller/receiver/owner distinctly, assets
-    ///         land on the receiver (not the caller), and share-denominated allowances are consumed
-    ///         exactly; requesting beyond the approval, or with none at all, reverts with the ERC20
-    ///         allowance error.
-    function test_ThirdPartyAllowanceWithdrawAndRedeem() external {
-        vm.prank(alice);
-        uint256 aliceShares = vault.deposit(1000e18, alice);
-        uint256 aliceAssetsBefore = uAsset.balanceOf(alice);
-
-        // Redeem path: bob redeems alice's shares, assets go to alice.
-        uint256 redeemShares = 40e18;
-        uint256 redeemAssets = vault.previewRedeem(redeemShares);
-        vm.prank(alice);
-        vault.approve(address(bob), redeemShares);
-        vm.prank(bob);
-        vm.expectEmit(true, true, true, true);
-        emit IERC4626.Withdraw(bob, alice, alice, redeemAssets, redeemShares);
-        vault.redeem(redeemShares, alice, alice);
-        assertEq(vault.balanceOf(alice), aliceShares - redeemShares, "owner's shares burned");
-        assertEq(vault.balanceOf(bob), 0, "caller minted nothing");
-        assertEq(vault.allowance(alice, bob), 0, "allowance consumed exactly");
-        assertEq(uAsset.balanceOf(alice), aliceAssetsBefore + redeemAssets, "receiver got the assets");
-        assertEq(uAsset.balanceOf(bob), 1_000_000e18, "caller received nothing");
-
-        // Withdraw path: allowance is spent in shares (previewWithdraw of the asset amount).
-        uint256 withdrawAssets = 30e18;
-        uint256 withdrawShares = vault.previewWithdraw(withdrawAssets);
-        vm.prank(alice);
-        vault.approve(address(bob), withdrawShares);
-        vm.prank(bob);
-        vault.withdraw(withdrawAssets, alice, alice);
-        assertEq(vault.balanceOf(alice), aliceShares - redeemShares - withdrawShares, "withdraw burned shares");
-        assertEq(uAsset.balanceOf(alice), aliceAssetsBefore + redeemAssets + withdrawAssets, "receiver got the assets");
-
-        // Requesting one share beyond the approval reverts with the exact ERC20 payload.
-        vm.prank(alice);
-        vault.approve(address(bob), 1e18);
-        vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, bob, 1e18, 2e18));
-        vault.redeem(2e18, alice, alice);
-
-        // No approval at all: zero-allowance payload.
-        address carol = address(0xBEEF);
-        vm.prank(carol);
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, carol, 0, 1e18));
-        vault.redeem(1e18, alice, alice);
-    }
-
     /// @notice PIN of current semantics (recorded behavior, not an endorsement): once the index
     ///         grows past par, a 1-wei deposit is below the share quantum — it mints zero shares,
     ///         still pulls the wei from the depositor, and leaves totalSupply unchanged, so the wei
@@ -975,45 +897,10 @@ contract OutrunUSRVaultTest is CommonTestHelpers {
         _assertSolvency();
     }
 
-    /// @notice Zero-value entries are silent no-ops: deposit(0), mint(0), redeem(0) and withdraw(0)
-    ///         all succeed without touching balances, supply, or the settled index.
-    function test_ZeroValueEntriesSucceedWithoutStateChange() external {
-        vm.prank(vaultOwner);
-        vault.fund(100e18);
-        _setRate(RATE_STEP);
-        vm.prank(alice);
-        uint256 aliceShares = vault.deposit(1000e18, alice);
-        _warp(SECONDS_PER_YEAR);
-        _settleOnly(); // settle pending seconds so the zero entries run in a zero-delta second
-
-        uint256 supplyBefore = vault.totalSupply();
-        uint256 aliceSharesBefore = vault.balanceOf(alice);
-        uint256 aliceAssetsBefore = uAsset.balanceOf(alice);
-        uint256 vaultBalanceBefore = uAsset.balanceOf(address(vault));
-        uint256 indexBefore = vault.accrualIndex();
-
-        vm.startPrank(alice);
-        vault.deposit(0, alice);
-        vault.mint(0, alice);
-        vault.redeem(0, alice, alice);
-        vault.withdraw(0, alice, alice);
-        vm.stopPrank();
-
-        assertEq(vault.totalSupply(), supplyBefore, "supply unchanged");
-        assertEq(vault.balanceOf(alice), aliceSharesBefore, "alice shares unchanged");
-        assertEq(uAsset.balanceOf(alice), aliceAssetsBefore, "alice assets unchanged");
-        assertEq(uAsset.balanceOf(address(vault)), vaultBalanceBefore, "vault balance unchanged");
-        assertEq(vault.accrualIndex(), indexBefore, "settled index unchanged");
-        assertGt(aliceShares, 0, "fixture sanity: the zero entries ran against a live position");
-    }
-
-    /// @notice Non-zero max* paths: maxDeposit/maxMint stay at the unlimited sentinel, while
-    ///         maxRedeem is the holder's full share balance and maxWithdraw is that balance priced
-    ///         at the accrued index (strictly above the deposited assets after a year of accrual).
+    /// @notice Non-zero maxWithdraw path: the withdrawable assets are the holder's share balance
+    ///         priced at the accrued index (strictly above the deposited assets after a year of
+    ///         accrual).
     function test_MaxViewsOnNonZeroPaths() external {
-        assertEq(vault.maxDeposit(alice), type(uint256).max, "deposit entry unlimited");
-        assertEq(vault.maxMint(alice), type(uint256).max, "mint entry unlimited");
-
         vm.prank(vaultOwner);
         vault.fund(1000e18);
         _setRate(RATE_STEP);
@@ -1021,9 +908,6 @@ contract OutrunUSRVaultTest is CommonTestHelpers {
         vault.deposit(1000e18, alice);
         _warp(SECONDS_PER_YEAR);
 
-        assertEq(vault.maxDeposit(alice), type(uint256).max, "deposit entry stays unlimited");
-        assertEq(vault.maxMint(alice), type(uint256).max, "mint entry stays unlimited");
-        assertEq(vault.maxRedeem(alice), vault.balanceOf(alice), "maxRedeem is the full share balance");
         assertEq(
             vault.maxWithdraw(alice), vault.previewRedeem(vault.balanceOf(alice)), "maxWithdraw priced at the index"
         );

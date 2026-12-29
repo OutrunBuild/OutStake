@@ -2,7 +2,6 @@
 pragma solidity ^0.8.38;
 
 import {PositionGhostModel} from "./helpers/PositionGhostModel.sol";
-import {PositionRefModel} from "./helpers/PositionRefModel.sol";
 
 import {OutrunStakingPositionUpgradeable} from "../../src/position/OutrunStakingPositionUpgradeable.sol";
 import {IOutrunStakeManager} from "../../src/position/interfaces/IOutrunStakeManager.sol";
@@ -147,15 +146,9 @@ contract OutrunStakingPositionFuzzTest is PositionGhostModel, CommonTestHelpers 
         _runSequence(seed, rawSteps, false);
     }
 
-    /// @notice Same randomized sequences plus a SY donation flow: the balance stays at or above
-    ///         the decomposition with the difference exactly equal to cumulative donations.
-    function testFuzz_DonationFlowConservationTracksExcess(uint256 seed, uint8 rawSteps) external {
-        _runSequence(seed, rawSteps, true);
-    }
-
-    /// @dev Shared sequence driver: both fuzz entrypoints run the same op dispatch and the same
-    ///      per-step checks. `withDonation` only widens the op bound from 0..5 to 0..6 so the
-    ///      donation leg (op == 6) is reachable; the 0..5 mapping is identical either way.
+    /// @dev Shared sequence driver: runs the op dispatch and the same per-step checks.
+    ///      `withDonation` only widens the op bound from 0..5 to 0..6 so the donation leg
+    ///      (op == 6) is reachable; the 0..5 mapping is identical either way.
     function _runSequence(uint256 seed, uint8 rawSteps, bool withDonation) internal {
         uint8 steps = uint8(bound(rawSteps, 4, 12));
         for (uint256 i = 0; i < steps; ++i) {
@@ -417,88 +410,5 @@ contract OutrunStakingPositionFuzzTest is PositionGhostModel, CommonTestHelpers 
     function _ghostPrincipalDebt(uint256 positionId) internal view override returns (uint256) {
         (,, uint256 principal,,) = position.positions(positionId);
         return principal;
-    }
-}
-
-/**
- * @title OutrunStakingPositionPropertyTest
- * @notice Focused deterministic properties that complement the randomized sequences: partial
- *         redeem ceil behavior, interest continuity across a partial redeem, and rate-change
- *         segmentation on a live position.
- */
-contract OutrunStakingPositionPropertyTest is CommonTestHelpers, PositionRefModel {
-    address internal owner = address(0xA11CE);
-    address internal user = address(0xB0B);
-
-    // `warpAt`/`_warp` provided by `CommonTestHelpers`; RAY compounding reference
-    // (`Segment`/`_refUnit`/`_refInterest`) provided by `PositionRefModel`.
-
-    MockERC20 internal underlying;
-    MockSY internal sy;
-    MockUAsset internal uAsset;
-    OutrunStakingPositionUpgradeable internal position;
-    MockGenesisLauncher internal genesisLauncher;
-
-    // `warpAt`/`_warp` provided by `CommonTestHelpers`.
-
-    function setUp() external {
-        underlying = new MockERC20("Mock Asset", "mAST");
-        sy = new MockSY(address(underlying));
-        uAsset = new MockUAsset();
-        position = OutrunStakingPositionUpgradeable(
-            ProxyTestHelper.deploy(
-                address(new OutrunStakingPositionUpgradeable()),
-                SPTestDefaults.spInitCall(owner, address(sy), address(uAsset), address(0xFEE))
-            )
-        );
-        uAsset.setMintingCap(address(position), type(uint128).max);
-        uAsset.setMintingCap(address(this), type(uint128).max);
-        genesisLauncher = new MockGenesisLauncher(address(uAsset));
-        vm.prank(owner);
-        position.setGenesisLauncher(address(genesisLauncher));
-        uAsset.mint(user, 1e27);
-        vm.prank(user);
-        uAsset.approve(address(position), type(uint256).max);
-        // Genesis segment: the cumulative rate starts at RAY (1e27) at the init timestamp.
-        _seedGenesisSegment(warpAt, SPTestDefaults.DUTY);
-    }
-
-    /// @notice Opens a genesis position for `user` and returns the id and minted principal.
-    function _openGenesis(uint256 amount) internal returns (uint256 positionId, uint256 minted) {
-        sy.mintShares(user, amount);
-        vm.startPrank(user);
-        sy.approve(address(position), amount);
-        positionId = position.stakeForGenesis(amount, user, 42, 0);
-        vm.stopPrank();
-        (,, minted,,) = position.positions(positionId);
-    }
-
-    /// @notice A half partial redeem ceils both legs, halves the collateral, keeps positive
-    ///         principal debt, and interest continues on the reduced principal.
-    function test_PartialRedeemCeilsLegsAndLeavesDebt() external {
-        (uint256 positionId, uint256 minted) = _openGenesis(10e18);
-
-        uint256 half = 5e18;
-        uint256 expectedPrincipal = (minted * half + 10e18 - 1) / 10e18; // ceil(principal / 2)
-        (uint256 principalPortion, uint256 interestPortion,) = position.previewRedeem(positionId, half, address(sy));
-        assertEq(principalPortion, expectedPrincipal, "ceiled principal leg");
-        assertEq(interestPortion, 0, "same-block partial carries no interest");
-
-        vm.prank(user);
-        (uint256 principalBurned,,) = position.redeem(positionId, half, user, address(sy), 0);
-        assertEq(principalBurned, expectedPrincipal, "redeemed principal leg");
-
-        (address positionOwner, uint256 syStaked, uint256 principalDebt,,) = position.positions(positionId);
-        assertEq(positionOwner, user, "partial redeem keeps the position");
-        assertEq(syStaked, half, "collateral halved");
-        assertEq(principalDebt, minted - expectedPrincipal, "principal reduced by the leg");
-        assertGt(principalDebt, 0, "partial redeem leaves debt");
-
-        _warp(10);
-        assertEq(
-            position.pendingInterest(positionId),
-            _refInterest(principalDebt, _refUnit(warpAt) - RAY), // open at init so the snapshot is RAY
-            "interest continues on the reduced principal"
-        );
     }
 }

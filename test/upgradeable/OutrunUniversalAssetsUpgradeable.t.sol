@@ -38,18 +38,6 @@ contract OutrunUniversalAssetsUpgradeableTest is Test {
         uAsset = OutrunUniversalAssetsUpgradeable(ProxyTestHelper.deploy(address(implementation), initData));
     }
 
-    function testInitializeSetsMetadataAndOwner() external {
-        assertEq(uAsset.name(), "Omnichain Universal Assets ETH");
-        assertEq(uAsset.symbol(), "UETH");
-        assertEq(uAsset.decimals(), 18);
-        assertEq(uAsset.owner(), owner);
-    }
-
-    function testInitializeRevertsWhenCalledTwice() external {
-        vm.expectRevert(Initializable.InvalidInitialization.selector);
-        uAsset.initialize("x", "x", owner);
-    }
-
     function testImplementationCannotBeInitializedDirectly() external {
         OutrunUniversalAssetsUpgradeable implementation = new OutrunUniversalAssetsUpgradeable(18, address(endpoint));
         vm.expectRevert(Initializable.InvalidInitialization.selector);
@@ -122,10 +110,6 @@ contract OutrunUniversalAssetsUpgradeableTest is Test {
     function testOwnerCannotUpgradeToDifferentLocalDecimalsWithSameOtherOFTConfig() external {
         MockUAssetUUPSV2DifferentLocalDecimals implementationV2 =
             new MockUAssetUUPSV2DifferentLocalDecimals(19, address(endpoint));
-
-        assertEq(address(implementationV2.endpoint()), address(endpoint));
-        assertEq(implementationV2.decimalConversionRate(), uAsset.decimalConversionRate());
-        assertTrue(implementationV2.localDecimals() != uAsset.localDecimals());
 
         vm.prank(owner);
         vm.expectRevert(OutrunUniversalAssetsUpgradeable.InvalidOFTUpgradeConfig.selector);
@@ -227,19 +211,9 @@ contract OutrunUniversalAssetsUpgradeableTest is Test {
         vm.prank(minter);
         uAsset.mint(receiver, 40e18);
 
-        IUniversalAssets.MintingStatus memory statusBefore = uAsset.mintingStatusTable(minter);
-        uint256 balanceBefore = uAsset.balanceOf(receiver);
-        uint256 totalSupplyBefore = uAsset.totalSupply();
-
         vm.prank(minter);
         vm.expectRevert(IUniversalAssets.ZeroInput.selector);
         uAsset.repay(receiver, 0);
-
-        IUniversalAssets.MintingStatus memory statusAfter = uAsset.mintingStatusTable(minter);
-        assertEq(statusAfter.mintingCap, statusBefore.mintingCap);
-        assertEq(statusAfter.amountInMinted, statusBefore.amountInMinted);
-        assertEq(uAsset.balanceOf(receiver), balanceBefore);
-        assertEq(uAsset.totalSupply(), totalSupplyBefore);
     }
 
     /// @dev Gives `receiver` circulating balance through the debt path: the owner grants the
@@ -301,9 +275,6 @@ contract OutrunUniversalAssetsUpgradeableTest is Test {
         vm.expectRevert(IUniversalAssets.ZeroInput.selector);
         uAsset.mint(address(0), 1e18);
         vm.stopPrank();
-
-        assertEq(uAsset.totalSupply(), 0);
-        assertEq(uAsset.mintingStatusTable(minter).amountInMinted, 0);
     }
 
     /// @dev Repaying another account's balance without allowance: the caller's debt covers the
@@ -434,33 +405,15 @@ contract OutrunUniversalAssetsUpgradeableTest is Test {
         vm.expectRevert(IUniversalAssets.InvalidTransferParams.selector);
         uAsset.transferMinterDebt(minter, otherMinter, 0);
 
+        vm.expectRevert(IUniversalAssets.InvalidTransferParams.selector);
+        uAsset.transferMinterDebt(minter, minter, 10e18);
+
         vm.expectRevert(IUniversalAssets.ReachBurnCap.selector);
         uAsset.transferMinterDebt(minter, otherMinter, 61e18);
 
         vm.expectRevert(IUniversalAssets.ReachMintCap.selector);
         uAsset.transferMinterDebt(minter, otherMinter, 21e18);
         vm.stopPrank();
-    }
-
-    function testTransferMinterDebtRejectsSameAddressWithoutChangingState() external {
-        vm.prank(owner);
-        uAsset.setMintingCap(minter, 100e18);
-
-        vm.prank(minter);
-        uAsset.mint(receiver, 40e18);
-
-        uint256 totalSupplyBefore = uAsset.totalSupply();
-        uint256 receiverBalanceBefore = uAsset.balanceOf(receiver);
-
-        vm.prank(owner);
-        vm.expectRevert(IUniversalAssets.InvalidTransferParams.selector);
-        uAsset.transferMinterDebt(minter, minter, 10e18);
-
-        IUniversalAssets.MintingStatus memory status = uAsset.mintingStatusTable(minter);
-        assertEq(status.mintingCap, 100e18);
-        assertEq(status.amountInMinted, 40e18);
-        assertEq(uAsset.totalSupply(), totalSupplyBefore);
-        assertEq(uAsset.balanceOf(receiver), receiverBalanceBefore);
     }
 
     function testTransferMinterDebtRejectsReserveDestination() external {

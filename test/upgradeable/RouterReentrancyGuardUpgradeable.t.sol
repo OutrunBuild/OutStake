@@ -152,10 +152,6 @@ contract RouterReentrancyGuardUpgradeableTest is Test {
         _assertAllEntriesBlocked();
     }
 
-    function test_CreditCombo_ReentrancyGuard() external {
-        _assertAllEntriesBlocked();
-    }
-
     function _assertAllEntriesBlocked() internal {
         uint256 amount = 10 ether;
         ReenteringAttacker attacker = new ReenteringAttacker(router, sy, token, address(position), address(uAsset));

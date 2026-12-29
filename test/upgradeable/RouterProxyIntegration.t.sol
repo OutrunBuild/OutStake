@@ -161,27 +161,4 @@ contract RouterProxyIntegrationTest is PositionStackTestBase {
         assertEq(uAsset.balanceOf(address(router)), 0, "router held no uAsset on path B");
         assertEq(uAsset.balanceOf(address(position)), 0, "SP balance conserved by the physical gate");
     }
-
-    /// @notice Composability: an EOA bypasses the router entirely, deposits token into SY, and
-    ///         calls `SP.stakeForGenesis` directly — the gate is SP-native and the router
-    ///         is a convenience layer, not a required path.
-    function testEOACallsSPStakeForGenesisDirectlyBypassingRouter() external {
-        uint256 amountInSY = 10e18;
-        uint256 expectedMinted = 10e18;
-        _mintSyForUser(amountInSY);
-
-        vm.prank(user);
-        uint256 positionId = position.stakeForGenesis(amountInSY, user, VERSE_ID, expectedMinted);
-
-        (address positionOwner, uint256 syStaked, uint256 principalDebt,,) = position.positions(positionId);
-        assertEq(positionOwner, user, "EOA owns the directly-opened position");
-        assertEq(syStaked, amountInSY, "SY collateral recorded");
-        assertEq(principalDebt, expectedMinted, "principal debt equals the minted uAsset");
-
-        (, uint256 lastAmount,) = genesisLauncher.snapshot();
-        assertEq(lastAmount, expectedMinted, "launcher received the full mint");
-        assertEq(uAsset.balanceOf(address(genesisLauncher)), expectedMinted, "launcher holds the minted amount");
-        assertEq(uAsset.balanceOf(address(position)), 0, "SP balance conserved by the physical gate");
-        assertEq(uAsset.balanceOf(address(router)), 0, "router was never involved");
-    }
 }

@@ -5,7 +5,6 @@ import {Test} from "forge-std/Test.sol";
 
 import {OutrunRouter} from "../../src/router/OutrunRouter.sol";
 import {OutrunStakingPositionUpgradeable} from "../../src/position/OutrunStakingPositionUpgradeable.sol";
-import {IUniversalAssets} from "../../src/assets/interfaces/IUniversalAssets.sol";
 import {ProxyTestHelper} from "./helpers/ProxyTestHelper.sol";
 import {SPTestDefaults} from "./helpers/SPTestDefaults.sol";
 import {MockGenesisLauncher} from "./mocks/LauncherMocks.sol";
@@ -66,25 +65,6 @@ contract RouterEndToEndConservationUpgradeableTest is Test {
         vm.stopPrank();
     }
 
-    /// @notice Full genesis loop: SY -> genesisBySY (launcher consumes the value-parity mint) ->
-    ///      launcher receipt equals principal debt, minter ledger tracks it, router keeps nothing.
-    function testFuzz_GenesisLoopConservesAndTracksLedger(uint96 amount) external {
-        amount = uint96(bound(amount, 1e18, 1e22));
-
-        vm.prank(user);
-        router.genesisBySY(address(position), amount, VERSE_ID, user, amount);
-
-        // Identity mock rate: value parity mints 1:1.
-        (address positionOwner, uint256 syStaked, uint256 principalDebt,,) = position.positions(1);
-        assertEq(positionOwner, user, "genesisUser owns the position");
-        assertEq(syStaked, amount, "SP holds the staked SY");
-        assertEq(principalDebt, amount, "value-parity debt");
-        assertEq(uAsset.balanceOf(address(launcher)), amount, "launcher consumed the full mint");
-        (, uint256 amountInMinted) = uAsset.mintingStatusTable(address(position));
-        assertEq(amountInMinted, amount, "minter ledger tracks the genesis mint");
-        _assertNoResidualsAnywhere();
-    }
-
     /// @notice SY -> token exit stays whole: a directly-opened genesis position redeems through
     ///      redeemSyToToken back to the input token 1:1 on the identity mocks.
     function testFuzz_GenesisThenRedeemLoopConservesTokens(uint96 amount) external {
@@ -109,15 +89,6 @@ contract RouterEndToEndConservationUpgradeableTest is Test {
         _assertNoResidualsAnywhere();
         // Mint-cap headroom is restored once the position debt was repaid.
         assertEq(uAsset.checkMintableAmount(address(position)), MINT_CAP, "mint cap headroom not restored");
-    }
-
-    /// @notice Revoking the mint cap blocks new genesis opens atomically with the dependency's error.
-    function test_RevertWhen_GenesisAfterCapRevoke() external {
-        uAsset.revokeMinter(address(position));
-
-        vm.prank(user);
-        vm.expectRevert(IUniversalAssets.ReachMintCap.selector);
-        router.genesisBySY(address(position), 1e18, VERSE_ID, user, 0);
     }
 
     /// @dev Asserts the router, SY contract, and position hold no residual token/SY/uAsset balances

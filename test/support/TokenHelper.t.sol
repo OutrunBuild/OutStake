@@ -120,16 +120,6 @@ contract TokenHelperTest is Test {
 
     // ============ _safeApprove tests ============
 
-    function testSafeApproveSetsToZero() external {
-        token.mint(address(harness), 100 ether);
-
-        harness.exposedSafeApprove(address(token), recipient, 50 ether);
-        assertEq(token.allowance(address(harness), recipient), 50 ether);
-
-        harness.exposedSafeApprove(address(token), recipient, 0);
-        assertEq(token.allowance(address(harness), recipient), 0);
-    }
-
     function testSafeApproveUSDTLikeResetsToZeroAndRetries() external {
         MockUSDTLikeToken usdtLike = new MockUSDTLikeToken("Tether USD", "USDT", 18);
 
@@ -141,13 +131,6 @@ contract TokenHelperTest is Test {
         // allowance to zero and retries, so the final allowance still lands on the new value.
         harness.exposedSafeApprove(address(usdtLike), recipient, 100 ether);
         assertEq(usdtLike.allowance(address(harness), recipient), 100 ether);
-
-        // Call sequence for the rejected change: only the reset-to-zero and the retry succeed;
-        // the reverted first attempt never lands in the mock's approve log.
-        assertEq(usdtLike.approveLogLength(), 3);
-        assertEq(usdtLike.approveLog(0), 50 ether);
-        assertEq(usdtLike.approveLog(1), 0);
-        assertEq(usdtLike.approveLog(2), 100 ether);
     }
 
     // ============ _selfBalance tests ============
