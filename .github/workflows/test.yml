@@ -4,8 +4,13 @@ permissions: {}
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -21,6 +26,7 @@ jobs:
       # is also part of the forge build cache key, so a forge version bump
       # invalidates the cache instead of restoring stale artifacts.
       FORGE_VERSION: "v1.8.5"
+      SOLC_VERSION: "0.8.38"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -74,13 +80,13 @@ jobs:
           key: forge-${{ runner.os }}-${{ env.FORGE_VERSION }}-${{ hashFiles('foundry.toml') }}-${{ steps.lib-hash.outputs.lib_refs }}
 
       - name: Cache Solc binaries
-        # solc 0.8.35 (pinned in foundry.toml) is downloaded into ~/.svm on
-        # first build; persisting it avoids re-downloading on every new
-        # commit. Keep this key in sync with the solc version in foundry.toml.
+        # solc (pinned in foundry.toml) is downloaded into ~/.svm on first
+        # build; persisting it avoids re-downloading on every new commit.
+        # Keep SOLC_VERSION in sync with foundry.toml.
         uses: actions/cache@v4
         with:
           path: ~/.svm
-          key: solc-${{ runner.os }}-0.8.35
+          key: solc-${{ runner.os }}-${{ env.SOLC_VERSION }}
           restore-keys: |
             solc-${{ runner.os }}-
 
@@ -94,6 +100,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Cache pip downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-py3.12-slither0.11.6-halmos0.3.3
+          restore-keys: |
+            pip-${{ runner.os }}-py3.12-
 
       - name: Install npm dependencies
         run: npm ci
@@ -109,10 +123,21 @@ jobs:
         # Install in an isolated venv so its solver pins do not touch Slither's.
         run: |
           python3 -m venv "$RUNNER_TEMP/halmos-venv"
-          "$RUNNER_TEMP/halmos-venv/bin/pip" install --no-cache-dir halmos==0.3.3
+          "$RUNNER_TEMP/halmos-venv/bin/pip" install halmos==0.3.3
 
       - name: Show Forge version
         run: forge --version
+
+      - name: Add swap
+        # Standard runners ship ~7.9 GiB RAM with no swap; an ephemeral 8 GiB
+        # swapfile prevents hard OOM kills during via_ir compilation spikes
+        # with zero overhead when memory stays within RAM.
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
 
       - name: Run gate:ci
         env:
