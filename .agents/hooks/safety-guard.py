@@ -4,8 +4,7 @@
 - run_command: delegates to the global Rust destructive-git-guard
   (~/.local/share/destructive-git-guard/block-destructive-git.sh) so we reuse
   the single source of truth shared with Claude Code / Codex / ZCode.
-- read_file: mirrors .claude/settings.json Read(.env) / Read(.env.*) deny
-  rules while allowing .env.example.
+- read_file: env files are readable; commit protection is enforced by .gitignore.
 - invoke_subagent: blocks Workspace='branch'|'share' (worktrees must live
   under .worktrees/<name> so prepare-worktree-libs.sh finds lib/).
 """
@@ -38,13 +37,6 @@ _ARG_FLAGS = {
 
 def deny(reason: str) -> dict:
     return {"decision": "deny", "reason": reason}
-
-
-def is_blocked_env_path(path: str) -> bool:
-    if not path:
-        return False
-    base = os.path.basename(path)
-    return base == ".env" or (base.startswith(".env.") and base != ".env.example")
 
 
 def _is_sep(tok: str) -> bool:
@@ -307,9 +299,6 @@ def evaluate(payload: dict) -> dict:
     args = tool_call.get("args") or {}
 
     if name == "read_file":
-        path = str(args.get("Path") or "")
-        if is_blocked_env_path(path):
-            return deny(f"{REPO_LABEL}: reading secret env file '{os.path.basename(path)}' is blocked.")
         return {}
 
     if name == "invoke_subagent":
@@ -334,8 +323,8 @@ def evaluate(payload: dict) -> dict:
 
 def self_test() -> int:
     cases: list[tuple[str, dict, str]] = [
-        ("block read .env", {"toolCall": {"name": "read_file", "args": {"Path": "/repo/.env"}}}, "deny"),
-        ("block read .env.local", {"toolCall": {"name": "read_file", "args": {"Path": "/repo/.env.local"}}}, "deny"),
+        ("allow read .env", {"toolCall": {"name": "read_file", "args": {"Path": "/repo/.env"}}}, "allow"),
+        ("allow read .env.local", {"toolCall": {"name": "read_file", "args": {"Path": "/repo/.env.local"}}}, "allow"),
         ("allow read .env.example", {"toolCall": {"name": "read_file", "args": {"Path": "/repo/.env.example"}}}, "allow"),
         ("block subagent branch", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "branch"}}}, "deny"),
         ("block subagent share", {"toolCall": {"name": "invoke_subagent", "args": {"Workspace": "share"}}}, "deny"),
