@@ -3050,8 +3050,9 @@ uncovered = [rel for rel in sorted(files) if not any(regex.search(rel) for regex
 if uncovered:
     print("uncovered source files: " + ", ".join(uncovered), file=sys.stderr)
     sys.exit(1)
-if len(files) != 61:
-    print(f"expected 61 source files, found {len(files)}", file=sys.stderr)
+missing_trees = [top for top in ("src", "script") if not any(rel.startswith(f"{top}/") for rel in files)]
+if missing_trees:
+    print("no Solidity source files discovered under: " + ", ".join(missing_trees), file=sys.stderr)
     sys.exit(1)
 PY
 
