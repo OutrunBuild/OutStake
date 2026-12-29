@@ -1,6 +1,8 @@
 # Compiler files
 cache/
+cache_lite/
 out/
+out_lite/
 
 node_modules
 coverage

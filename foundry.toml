@@ -76,3 +76,13 @@ severity = ["high", "med", "low"]
 optimizer_runs = 15000
 [profile.t100000]
 optimizer_runs = 100000
+
+# Fast local iteration profile (disables Yul optimizer, build-info, and storageLayout;
+# isolated out_lite/ and cache_lite/ never pollute default CI/deploy artifacts).
+[profile.lite]
+out = "out_lite"
+cache_path = "cache_lite"
+optimizer = false
+via_ir = true
+build_info = false
+extra_output = []
