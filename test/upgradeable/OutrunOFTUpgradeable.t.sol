@@ -103,6 +103,18 @@ contract OutrunOFTUpgradeableTest is Test {
         oft.exposedDebit(user, 25e18, 0, DST_EID);
     }
 
+    function testPausedTokenBlocksNewOutboundSend() external {
+        vm.prank(owner);
+        oft.setPeer(DST_EID, bytes32(uint256(uint160(address(oft)))));
+
+        vm.prank(owner);
+        oft.pause();
+
+        vm.prank(user);
+        vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
+        oft.send(_sendParam(25e18), MessagingFee({nativeFee: 0, lzTokenFee: 0}), user);
+    }
+
     /// @dev First test to drive send() through the endpoint mock's return path: with a peer
     ///      configured and the token unpaused, the send must debit and burn the dust-free
     ///      amount and emit OFTSent carrying the endpoint receipt's guid.
@@ -145,6 +157,65 @@ contract OutrunOFTUpgradeableTest is Test {
         assertEq(received, 25e18);
         assertEq(oft.balanceOf(address(0xdead)), 25e18);
         assertEq(oft.totalSupply(), supplyBefore + 25e18);
+    }
+
+    function testAmountCanBeSentResetsWhenWindowElapsed() external {
+        vm.prank(owner);
+        oft.setOutboundRateLimit(DST_EID, 40e18, 1 days);
+
+        vm.prank(user);
+        oft.exposedDebit(user, 25e18, 0, DST_EID);
+
+        vm.warp(block.timestamp + 1 days);
+
+        (uint256 inFlight, uint256 canBeSent) = oft.getAmountCanBeSent(DST_EID);
+        assertEq(inFlight, 0);
+        assertEq(canBeSent, 40e18);
+    }
+
+    /// @dev Locks the mid-window decay branch of the rate limiter. After a partial
+    ///      window the in-flight amount must decay proportionally:
+    ///      decay = (limit * elapsed) / window. With limit = 40e18, window = 1 day,
+    ///      a 25e18 debit, then a 12-hour warp: decay = 40e18 * 12h / 24h = 20e18,
+    ///      so inFlight = 25e18 - 20e18 = 5e18 and canBeSent = 40e18 - 5e18 = 35e18.
+    ///      The warp stays inside the window so 0 < decay < in-flight; only the
+    ///      proportional formula can produce (5e18, 35e18). A full-window warp
+    ///      would report (0, 40e18), which any full-refill shortcut also gives.
+    function testPartialWindowDecayReducesInFlightExactly() external {
+        vm.prank(owner);
+        oft.setOutboundRateLimit(DST_EID, 40e18, 1 days);
+
+        vm.prank(user);
+        oft.exposedDebit(user, 25e18, 0, DST_EID);
+
+        // Half the window: the decay branch runs (0 < elapsed < window).
+        vm.warp(block.timestamp + 12 hours);
+
+        (uint256 inFlight, uint256 canBeSent) = oft.getAmountCanBeSent(DST_EID);
+        assertEq(inFlight, 5e18);
+        assertEq(canBeSent, 35e18);
+    }
+
+    /// @dev Locks the unchecked-subtraction guard's false branch: when decay fully
+    ///      consumes the in-flight amount but the window has not fully elapsed,
+    ///      in-flight clamps to zero (no underflow). With limit = 40e18, window =
+    ///      1 day, a 5e18 debit, then an 18-hour warp: decay = 40e18 * 18h / 24h =
+    ///      30e18, which exceeds the 5e18 in-flight, so currentAmountInFlight stays
+    ///      0 and canBeSent = 40e18 - 0 = 40e18.
+    function testMidWindowFullDecayClampsInFlightToZero() external {
+        vm.prank(owner);
+        oft.setOutboundRateLimit(DST_EID, 40e18, 1 days);
+
+        vm.prank(user);
+        oft.exposedDebit(user, 5e18, 0, DST_EID);
+
+        // 18h of a 24h window: decay (30e18) exceeds the 5e18 in-flight, taking
+        // the unchecked-subtraction guard's false branch (in-flight clamps to 0).
+        vm.warp(block.timestamp + 18 hours);
+
+        (uint256 inFlight, uint256 canBeSent) = oft.getAmountCanBeSent(DST_EID);
+        assertEq(inFlight, 0);
+        assertEq(canBeSent, 40e18);
     }
 
     /// @dev Locks the reconfig checkpoint: when a destination already has in-flight tokens,
@@ -621,6 +692,24 @@ contract OutrunRateLimiterReplenishPropertyTest is Test {
         uint256 expectedInFlight = fill - Math.min(fill, decay);
         assertEq(inFlight, expectedInFlight, "decayed in-flight must match the reference model");
         assertEq(canBeSent, uint256(limit) - expectedInFlight, "capacity must equal limit minus in-flight");
+    }
+
+    /// @dev Extreme parameters: With the storage-ceiling limit fully consumed, the decay
+    ///      product limit * dt must not overflow or panic ((2^192 - 1) * (2^64 - 1) < 2^256) and
+    ///      capacity conservation inFlight + canBeSent == limit must still hold.
+    function testFuzz_ReplenishAtExtremeParameters(uint64 window, uint256 dt) external {
+        window = uint64(bound(uint256(window), 1, 10 * 365 days));
+        dt = bound(dt, 0, 10 * 365 days);
+        uint192 limit = type(uint192).max;
+
+        _configure(limit, window);
+        limiter.outflow(DST_EID, uint256(limit));
+        vm.warp(block.timestamp + dt);
+
+        (uint256 inFlight, uint256 canBeSent) = limiter.getAmountCanBeSent(DST_EID);
+        assertEq(
+            inFlight + canBeSent, uint256(limit), "extreme parameters: in-flight plus capacity must equal the limit"
+        );
     }
 
     /// @dev The in-flight amount must reach zero exactly at the recovery point

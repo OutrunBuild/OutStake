@@ -57,6 +57,8 @@ abstract contract OutrunRouterTestBase is Test {
     // Same signature as the production SYInsufficientSharesOut, declared on the mock for test-side access.
     bytes4 internal constant ROUTER_INSUFFICIENT_SHARES_OUT_SELECTOR =
         RouterMockSY.RouterInsufficientSharesOut.selector;
+    // Same signature as the production Pausable error, declared on the mock for test-side access.
+    bytes4 internal constant ENFORCED_PAUSE_SELECTOR = RouterMockUAsset.EnforcedPause.selector;
     bytes4 internal constant OWNABLE_UNAUTHORIZED_SELECTOR = Ownable.OwnableUnauthorizedAccount.selector;
 
     // NATIVE sentinel matching TokenHelper: address(0) routes to the native currency leg.
@@ -182,6 +184,12 @@ abstract contract OutrunRouterTestBase is Test {
  *     market-uAsset pairing, native/ERC20 value rules, and strict full-consumption).
  */
 contract OutrunRouterTest is OutrunRouterTestBase {
+    /// @notice The launcher registry performs no code check: the constructor accepts the zero address.
+    function test_ConstructorAcceptsZeroMemeverseLauncher() external {
+        OutrunRouter zeroLauncherRouter = new OutrunRouter(owner, address(0));
+        assertEq(zeroLauncherRouter.memeverseLauncher(), address(0), "zero launcher stored without a code check");
+    }
+
     /// @notice A drifted `SP.SY()` binding must fail closed with the three-party mismatch payload
     ///         before any SY is pulled or approved.
     function test_RevertIf_GenesisBySYOnSPBindingDrift() external {
@@ -1079,6 +1087,38 @@ contract OutrunRouterTest is OutrunRouterTestBase {
         assertEq(principalDebt, MAX_UINT128, "principal debt equals exactly the uint128 cap");
         (, uint256 lastAmount,) = launcher.snapshot();
         assertEq(lastAmount, type(uint128).max, "launcher received exactly the uint128 cap");
+    }
+
+    // --------------------------------------------------------------------------
+    // Pause matrix sampling
+    // --------------------------------------------------------------------------
+
+    /// @notice A paused uAsset fails both genesis gates closed: path A at the PSM's reserveMint step
+    ///         and path B at the SP's mint step.
+    function test_RevertWhen_UAssetPausedBlocksBothPaths() external {
+        uAsset.pause();
+
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        router.genesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID, user);
+
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        router.genesisBySY(address(position), 10e18, VERSE_ID, user, 0);
+    }
+
+    /// @notice A paused stake manager blocks only path B; the PSM gate stays available.
+    function test_RevertWhen_SPPausedBlocksOnlyPathB() external {
+        vm.prank(owner);
+        position.pause();
+
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        router.genesisBySY(address(position), 10e18, VERSE_ID, user, 0);
+
+        vm.prank(user);
+        router.genesisByPSM(address(uAsset), address(underlying), 1e18, VERSE_ID, user);
+        assertEq(uAsset.balanceOf(address(launcher)), 1e18, "path A stayed available while SP is paused");
     }
 
     // --------------------------------------------------------------------------

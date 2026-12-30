@@ -15,12 +15,12 @@ import {RouterMockSY, RouterMockERC20, RouterMockUAsset} from "./mocks/RouterMoc
 
 /**
  * @title OutrunRouterFuzzTest
- * @notice Router amount-sweep coverage: the CDP-gate genesis path (`genesisBySY`) mints at value
- *     parity over edge amounts (debt equals collateral at the mock rate, SP holds the staked SY,
+ * @notice Router fuzz coverage over amount ranges: the CDP-gate genesis path (`genesisBySY`)
+ *     mints at value parity (debt equals collateral at the mock rate, SP holds the staked SY,
  *     launcher consumes the full mint), and the PSM-gate genesis path (`genesisByPSM`)
  *     deterministically forwards the fee-adjusted face-value mint in full.
- *     Deterministic edges, registry reverts, and native-leg value contracts live in the
- *     OutrunRouterUpgradeable.t.sol suite; this file sweeps amount ranges. The combined
+ *     Deterministic edges, registry reverts, native-leg value contracts, and pause behavior live in
+ *     the OutrunRouterUpgradeable.t.sol suite; this file only sweeps randomized amounts. The combined
  *     entrypoint `genesisAndPreorder` is swept the same way: UAsset+UAsset legs must each credit the
  *     launcher in full with zero router residual, and the PSM preorder leg must book exactly its
  *     `quoteMint` output across reserve ranges. The leveraged-family combined entrypoint
@@ -95,18 +95,9 @@ contract OutrunRouterFuzzTest is Test {
     }
 
     /// @notice The CDP-gate genesis path mints debt at value parity and leaves the SP holding the
-    ///         staked SY while the launcher consumes the full mint (identity mock rate) across
-    ///         edge amounts.
-    function test_GenesisBySYMintsAtValueParity() external {
-        uint256[4] memory amounts = [uint256(2e18), 10e18, 100e18, 1000e18];
-        for (uint256 i = 0; i < amounts.length; ++i) {
-            uint256 snapshot = vm.snapshotState();
-            _assertGenesisBySYMintsAtValueParity(amounts[i]);
-            require(vm.revertToState(snapshot), "revert to snapshot");
-        }
-    }
-
-    function _assertGenesisBySYMintsAtValueParity(uint256 syAmount) internal {
+    ///         staked SY while the launcher consumes the full mint (identity mock rate).
+    function testFuzz_GenesisBySYMintsAtValueParity(uint256 syAmount) external {
+        syAmount = bound(syAmount, 2e18, 1000e18);
         vm.prank(user);
         router.genesisBySY(address(position), syAmount, VERSE_ID, user, syAmount);
 

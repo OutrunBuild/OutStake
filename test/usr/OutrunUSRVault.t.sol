@@ -7,6 +7,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {ERC4626Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC4626Upgradeable.sol";
 
 import {OutrunUniversalAssetsUpgradeable} from "../../src/assets/base/OutrunUniversalAssetsUpgradeable.sol";
 import {OutrunUSRVaultUpgradeable} from "../../src/usr/OutrunUSRVaultUpgradeable.sol";
@@ -384,6 +385,19 @@ contract OutrunUSRVaultTest is CommonTestHelpers {
         vm.prank(alice);
         uAsset.transfer(address(vault), 123e18);
 
+        // The owner holds no shares, so any positive withdrawal exceeds their max (zero).
+        assertEq(vault.maxWithdraw(vaultOwner), 0);
+        assertEq(vault.maxRedeem(vaultOwner), 0);
+        vm.prank(vaultOwner);
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC4626Upgradeable.ERC4626ExceededMaxWithdraw.selector, vaultOwner, 1, 0)
+        );
+        vault.withdraw(1, vaultOwner, vaultOwner);
+
+        vm.prank(vaultOwner);
+        vm.expectRevert(abi.encodeWithSelector(ERC4626Upgradeable.ERC4626ExceededMaxRedeem.selector, vaultOwner, 1, 0));
+        vault.redeem(1, vaultOwner, vaultOwner);
+
         // fund is one-directional: it only adds to the balance, and the stray amount stays put.
         vm.startPrank(vaultOwner);
         vault.fund(1e18);
@@ -391,6 +405,20 @@ contract OutrunUSRVaultTest is CommonTestHelpers {
         assertEq(uAsset.balanceOf(address(vault)), 124e18, "stray assets remain in the vault");
         assertEq(vault.totalSupply(), 0, "fund mints no shares");
         assertEq(vault.balanceOf(vaultOwner), 0, "owner received no shares");
+
+        // No sweep/rescue/pause function exists on the vault: the selectors revert outright.
+        (bool sweepOk,) = address(vault).call(abi.encodeWithSignature("sweep(address)", address(uAsset)));
+        assertFalse(sweepOk);
+        (bool sweepAmountOk,) =
+            address(vault).call(abi.encodeWithSignature("sweep(address,uint256)", address(uAsset), 1e18));
+        assertFalse(sweepAmountOk);
+        (bool rescueOk,) =
+            address(vault).call(abi.encodeWithSignature("rescue(address,uint256)", address(uAsset), 1e18));
+        assertFalse(rescueOk);
+        (bool pauseOk,) = address(vault).call(abi.encodeWithSignature("pause()"));
+        assertFalse(pauseOk);
+        (bool unpauseOk,) = address(vault).call(abi.encodeWithSignature("unpause()"));
+        assertFalse(unpauseOk);
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -1183,8 +1183,9 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
 
 /**
  * @title OutrunStakingPositionPauseMatrixTest
- * @notice SP-level pause on the real production stack (real SY + real uAsset behind proxies):
- *         pause freezes both user entries while views and accrual extrapolation keep working.
+ * @notice Three-level pause matrix on the real production stack (real SY + real uAsset behind
+ *         proxies): SP pause freezes both user entries while views and accrual extrapolation
+ *         keep working; SY pause blocks every SY movement; uAsset pause freezes the debt legs.
  * @dev Uses the settable oracle for rate control. There is no liquidation and no surplus claim:
  *      the only exits are redeem (SY direct, oracle-independent) and views.
  */
@@ -1278,5 +1279,68 @@ contract OutrunStakingPositionPauseMatrixTest is CommonTestHelpers {
         (,, uint256 syOut) = position.redeem(positionId, 1e18, user, address(sy), 0);
         vm.stopPrank();
         assertEq(syOut, 1e18, "unpause restores the user surface");
+    }
+
+    /// @notice SY-level pause blocks the genesis SY pull and both redeem output paths.
+    function test_SyPauseBlocksEverySyMovement() external {
+        (uint256 healthyId) = _stakeForGenesis(user, 10e18);
+        _mintSy(user, 1e18); // pre-fund SY so the genesis attempt fails on the pause, not on balance
+        vm.prank(user);
+        sy.approve(address(position), 1e18); // same for the SY allowance
+        // Pre-fund the repay cover so the redeem attempts reach the SY transfer step (the pause
+        // guard) instead of failing on the uAsset legs first.
+        uAsset.mint(user, 10e18);
+        vm.prank(user);
+        uAsset.approve(address(position), 10e18);
+
+        vm.prank(owner);
+        sy.pause();
+
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        position.stakeForGenesis(1e18, user, 42, 0);
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        position.redeem(healthyId, 1e18, user, address(sy), 0);
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        position.redeem(healthyId, 1e18, user, address(token), 0); // adapter path is SY-gated too
+        (address positionOwner,,,,) = position.positions(healthyId);
+        assertEq(positionOwner, user, "position survived the blocked exits");
+
+        vm.prank(owner);
+        sy.unpause();
+        vm.prank(user);
+        (,, uint256 syOut) = position.redeem(healthyId, 1e18, user, address(sy), 0);
+        assertEq(syOut, 1e18, "redeem restored after unpause");
+    }
+
+    /// @notice uAsset-level pause blocks the genesis mint leg and the redeem repay legs.
+    function test_UAssetPauseBlocksDebtLegs() external {
+        (uint256 healthyId) = _stakeForGenesis(user, 10e18);
+        _mintSy(user, 1e18);
+        vm.prank(user);
+        sy.approve(address(position), 1e18); // the blocked genesis must fail on the uAsset mint leg
+        // Pre-fund the repay cover so the redeem attempt reaches the paused repay legs (the pause
+        // guard) instead of failing on a balance check first.
+        uAsset.mint(user, 10e18);
+        vm.prank(user);
+        uAsset.approve(address(position), 10e18);
+
+        vm.prank(owner);
+        uAsset.pause();
+
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        position.stakeForGenesis(1e18, user, 42, 0); // uAsset.mint leg
+        vm.prank(user);
+        vm.expectRevert(ENFORCED_PAUSE_SELECTOR);
+        position.redeem(healthyId, 1e18, user, address(sy), 0); // repay leg
+
+        vm.prank(owner);
+        uAsset.unpause();
+        vm.prank(user);
+        (,, uint256 syOut) = position.redeem(healthyId, 1e18, user, address(sy), 0);
+        assertEq(syOut, 1e18, "redeem restored after unpause");
     }
 }

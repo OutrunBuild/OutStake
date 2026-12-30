@@ -63,18 +63,17 @@ contract PositionHandler is PositionGhostModel {
     uint256 public currentTimestamp;
 
     mapping(uint256 => uint256) internal ghostMintCollateral; // collateral value at mint (18/18 runs)
+    mapping(uint256 => uint256) internal ghostSyStakedById; // active SY stake per open id
     uint256 public interestToTreasuryCum;
 
     // Active-position index: open ids stay in `activeIds` (swap-and-pop on full redeem), giving
     // O(1) random active-id selection without scanning every issued id.
     uint256[] internal activeIds;
     mapping(uint256 => uint256) internal activeIndexPlusOne; // 1-based index into activeIds
-    // Running totals over active positions, updated on every open/redeem so the per-call
-    // conservation checks are O(1) instead of an idCounter scan.
+    // Running totals over active positions, updated on every open/redeem and cross-checked
+    // against the on-chain sums in the single-pass invariant sweep.
     uint256 public ghostActiveSyTotal;
     uint256 public ghostActivePrincipalTotal;
-    // Most recently touched position id, for an O(1) spot-check of accrual, backing, or deletion.
-    uint256 public lastTouchedId;
     // One whole SY unit in the SY's own decimals (1e18 for 18-dec SY, 1e6 for 6-dec SY), so the
     // stake random range stays the same economic size across decimals configurations.
     uint256 internal immutable syUnit;
@@ -126,16 +125,17 @@ contract PositionHandler is PositionGhostModel {
     }
 
     /// @notice Ghost state of a position in one read: principal, last rate unit, settled accrued
-    ///         residual, and mint-time collateral value.
+    ///         residual, mint-time collateral value, and active SY stake.
     function ghostStateOf(uint256 positionId)
         external
         view
-        returns (uint256 principal, uint256 lastUnit, uint256 accrued, uint256 mintCollateral)
+        returns (uint256 principal, uint256 lastUnit, uint256 accrued, uint256 mintCollateral, uint256 syStaked)
     {
         principal = ghostPrincipal[positionId];
         lastUnit = ghostLastUnit[positionId];
         accrued = ghostAccrued[positionId];
         mintCollateral = ghostMintCollateral[positionId];
+        syStaked = ghostSyStakedById[positionId];
     }
 
     /// @notice Picks a random active position id in O(1), or 0 when none is open.
@@ -197,11 +197,11 @@ contract PositionHandler is PositionGhostModel {
         ghostPrincipal[positionId] = minted;
         ghostLastUnit[positionId] = _refUnit(currentTimestamp);
         ghostAccrued[positionId] = 0;
+        ghostSyStakedById[positionId] = amount;
         activeIds.push(positionId);
         activeIndexPlusOne[positionId] = activeIds.length;
         ghostActiveSyTotal += amount;
         ghostActivePrincipalTotal += minted;
-        lastTouchedId = positionId;
         _settleGhostSegment(currentTimestamp);
     }
 
@@ -233,10 +233,10 @@ contract PositionHandler is PositionGhostModel {
         ghostPrincipal[positionId] = principal - burned;
         ghostAccrued[positionId] = settledInterest - expectedInterest; // residual stays booked
         ghostLastUnit[positionId] = _refUnit(currentTimestamp);
+        ghostSyStakedById[positionId] = syStaked - syRedeemed;
         ghostActiveSyTotal -= syRedeemed;
         ghostActivePrincipalTotal -= burned;
         interestToTreasuryCum += paid;
-        lastTouchedId = positionId;
         _settleGhostSegment(currentTimestamp);
     }
 
@@ -257,6 +257,7 @@ contract PositionHandler is PositionGhostModel {
         delete ghostPrincipal[positionId];
         delete ghostLastUnit[positionId];
         delete ghostAccrued[positionId];
+        delete ghostSyStakedById[positionId];
 
         // Swap-and-pop the closed id out of the active set, keeping the 1-based index map in sync.
         uint256 index = activeIndexPlusOne[positionId];
@@ -272,7 +273,6 @@ contract PositionHandler is PositionGhostModel {
         }
         ghostActiveSyTotal -= syStaked;
         ghostActivePrincipalTotal -= burned;
-        lastTouchedId = positionId;
         _settleGhostSegment(currentTimestamp);
     }
 
@@ -376,9 +376,9 @@ function _baseStrictSelectors(PositionHandler h) pure returns (bytes4[] memory) 
  *         minter-ledger principal row, the interest row (treasury receipts, never the minter
  *         ledger), accrual against the reference model, the backing invariant (mint-time
  *         collateral value per position), and id monotonicity.
- * @dev The per-call invariant is O(1): the handler tracks running active-position totals and the
- *      last touched id, so each fuzzer invariant call reads only that spot. The whole-state
- *      single-pass sweep over every issued id runs once per run in `afterInvariant`.
+ * @dev The per-call invariant is a single-pass whole-state sweep over every issued id: one shared
+ *      reference rate snapshot serves every per-position check, and the on-chain sums are
+ *      cross-checked against the handler's running totals instead of rescanning for each row.
  */
 contract OutrunStakingPositionInvariantTest is StdInvariant, PositionRefModel {
     address internal owner = address(0xA11CE);
@@ -438,44 +438,12 @@ contract OutrunStakingPositionInvariantTest is StdInvariant, PositionRefModel {
         assertEq(sy.balanceOf(address(position)), expectedSy, "strict SY conservation");
     }
 
-    /// @notice O(1) accounting snapshot: SY holdings, the minter-ledger principal row, and the
-    ///         treasury interest row equal the handler's running totals, and the most recently
-    ///         touched position is spot-checked for accrual, debt decomposition, backing, or
-    ///         clean-hole deletion.
+    /// @notice Accounting invariant after every handler call: single-pass whole-state sweep over
+    ///         every issued id with one shared reference rate snapshot; checks per-position accrual,
+    ///         debt decomposition, backing and hole rows, cross-checks on-chain sums against the
+    ///         handler's running totals, and pins SY conservation, the minter ledger row, treasury
+    ///         interest receipts, and the duty domain.
     function invariant_accountingAndConservation() public view virtual {
-        _assertSyConservation(handler.ghostActiveSyTotal());
-
-        (, uint256 amountInMinted) = uAsset.mintingStatusTable(address(position));
-        assertEq(amountInMinted, handler.ghostActivePrincipalTotal(), "minter ledger row equals active principal debt");
-
-        assertEq(uAsset.balanceOf(treasury), handler.interestToTreasuryCum(), "treasury receipts match interest legs");
-
-        uint256 positionId = handler.lastTouchedId();
-        if (positionId == 0) return;
-        (address positionOwner, uint256 syStaked, uint256 principalDebt, uint256 accruedInterest,) =
-            position.positions(positionId);
-        if (positionOwner == address(0)) {
-            assertEq(syStaked, 0, "a hole must be fully empty");
-            assertEq(principalDebt, 0, "a hole carries no debt");
-            return;
-        }
-        uint256 pending = position.pendingInterest(positionId);
-        assertEq(pending, handler.refPendingInterest(positionId), "pending interest matches the reference model");
-        assertEq(
-            position.positionDebt(positionId),
-            principalDebt + accruedInterest + pending,
-            "position debt decomposes into principal, settled, and pending interest"
-        );
-        (,,, uint256 mintCollateral) = handler.ghostStateOf(positionId);
-        if (mintCollateral != 0) {
-            assertLe(principalDebt, mintCollateral, "mint-time backing invariant");
-        }
-    }
-
-    /// @notice Single-pass whole-state sweep, called once per run: every issued id is read once
-    ///         with one shared reference rate snapshot, and the on-chain sums cross-check the
-    ///         handler's running totals.
-    function afterInvariant() public view {
         uint256 lastIssuedId = position.idCounter();
         uint256 unitNow = handler.currentRefUnit();
         uint256 sumSy;
@@ -489,7 +457,10 @@ contract OutrunStakingPositionInvariantTest is StdInvariant, PositionRefModel {
                 assertEq(principalDebt, 0, "a hole carries no debt");
                 continue;
             }
-            (uint256 gPrincipal, uint256 gLastUnit,, uint256 gMintCollateral) = handler.ghostStateOf(positionId);
+            (uint256 gPrincipal, uint256 gLastUnit,, uint256 gMintCollateral, uint256 gSyStaked) =
+                handler.ghostStateOf(positionId);
+            assertEq(syStaked, gSyStaked, "SY stake matches the ghost model");
+            assertEq(principalDebt, gPrincipal, "principal matches the ghost model");
             // Pure view with no settlement between the two checks: one read serves both.
             uint256 pending = position.pendingInterest(positionId);
             assertEq(
@@ -511,6 +482,10 @@ contract OutrunStakingPositionInvariantTest is StdInvariant, PositionRefModel {
         _assertSyConservation(sumSy);
         (, uint256 amountInMinted) = uAsset.mintingStatusTable(address(position));
         assertEq(amountInMinted, sumPrincipal, "minter ledger row equals active principal debt");
+        assertEq(uAsset.balanceOf(treasury), handler.interestToTreasuryCum(), "treasury receipts match interest legs");
+        uint256 duty = position.duty();
+        assertGe(duty, RAY, "duty never sub-RAY");
+        assertLe(duty, SPTestDefaults.DUTY_CAP, "duty never above the cap");
     }
 }
 
@@ -623,37 +598,34 @@ contract OutrunPositionPsmJointInvariantTest is StdInvariant, PositionRefModel {
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
-    /// @notice O(1) joint accounting snapshot: the PSM row stays exempt, the CDP minter row equals
-    ///         the handler's running active principal total, SY conservation holds, and every
-    ///         funded PSM redeem attempt succeeded (a passing run cannot be explained by silent
-    ///         reverts on the funded path; unfunded samples skip explicitly via the reserve-aware
-    ///         guard).
+    /// @notice Joint invariant after every handler call: single-pass whole-state sum sweep over
+    ///         every issued id plus the PSM exemption, CDP minter row, strict SY conservation, and
+    ///         funded PSM redeem success.
     function invariant_jointAccountingAndConservation() public view {
-        IUniversalAssets.MintingStatus memory psmStatus = uAsset.mintingStatusTable(address(psm));
-        assertEq(psmStatus.amountInMinted, 0, "PSM reserve flow never enters amountInMinted");
-        assertEq(
-            uAsset.mintingStatusTable(address(position)).amountInMinted,
-            handler.ghostActivePrincipalTotal(),
-            "CDP minter row equals active principal debt"
-        );
-        assertEq(sy.balanceOf(address(position)), handler.ghostActiveSyTotal(), "strict SY conservation");
-        assertEq(handler.psmRedeemSuccess(), handler.psmRedeemFunded(), "funded PSM redeems all succeed");
-    }
-
-    /// @notice Single-pass whole-state sweep, called once per run: on-chain active sums match the
-    ///         handler's running totals.
-    function afterInvariant() public view {
         uint256 lastIssuedId = position.idCounter();
         uint256 sumSy;
         uint256 sumPrincipal;
         for (uint256 positionId = 1; positionId <= lastIssuedId; ++positionId) {
             (address positionOwner, uint256 syStaked, uint256 principalDebt,,) = position.positions(positionId);
-            if (positionOwner == address(0)) continue;
+            if (positionOwner == address(0)) {
+                assertEq(syStaked, 0, "a hole must be fully empty");
+                assertEq(principalDebt, 0, "a hole carries no debt");
+                continue;
+            }
             sumSy += syStaked;
             sumPrincipal += principalDebt;
         }
         assertEq(sumSy, handler.ghostActiveSyTotal(), "active SY total matches the on-chain sum");
         assertEq(sumPrincipal, handler.ghostActivePrincipalTotal(), "active principal total matches the on-chain sum");
+        IUniversalAssets.MintingStatus memory psmStatus = uAsset.mintingStatusTable(address(psm));
+        assertEq(psmStatus.amountInMinted, 0, "PSM reserve flow never enters amountInMinted");
+        assertEq(
+            uAsset.mintingStatusTable(address(position)).amountInMinted,
+            sumPrincipal,
+            "CDP minter row equals active principal debt"
+        );
+        assertEq(sy.balanceOf(address(position)), sumSy, "strict SY conservation");
+        assertEq(handler.psmRedeemSuccess(), handler.psmRedeemFunded(), "funded PSM redeems all succeed");
     }
 
     /// @notice Liveness proof for the PSM redeem leg: with the PSM funded, the handler redeem leg
