@@ -4,13 +4,13 @@
 
 ## 1. 文档目的
 
-本文档把 v1 position 层的用户可见主流程整理成状态机表达：`stakeForGenesis`、`redeem`、参数 setter 与 pause。完整错误参数、回滚边界与事件字段以 [accounting.md §11](./accounting.md) 为 canonical surface；本文件记录各入口的实际执行顺序与错误/事件交叉引用。
+本文档把 v1 position 层的用户可见主流程整理成状态机表达：`stakeForGenesis`、`redeem`、参数 setter 与 pause。完整错误参数、回滚边界与事件字段以 [accounting.md §11](./accounting.md#11-position-manager-错误与事件真源) 为 canonical surface；本文件记录各入口的实际执行顺序与错误/事件交叉引用。
 
 ## 1.1 Upgradeable readiness
 
 staking position 仍以 `OutrunStakingPositionUpgradeable` + `ERC1967Proxy` 部署：
 
-- initializer 落位 owner、`SY`、`uAsset`、参数族（`duty`/`minStake`/`protocolTreasury`，边界校验同 setter，init 期无棘轮检查；默认值由部署脚本传入——v1 全族 `duty = 1e27` 零费，[accounting.md §6](./accounting.md)）。`genesisLauncher` 不是 initialize 参数：SP 部署默认零地址＝`stakeForGenesis` 入口禁用，部署后由 owner 经 `setGenesisLauncher` 布线（§6）。计息锚为 timestamp 秒（无 `SECONDS_PER_YEAR` 换算常数、无 per-chain 定值、无对应 env 键，[accounting.md §4](./accounting.md)）。
+- initializer 落位 owner、`SY`、`uAsset`、参数族（`duty`/`minStake`/`protocolTreasury`，边界校验同 setter，init 期无棘轮检查；默认值由部署脚本传入——v1 全族 `duty = 1e27` 零费，[accounting.md §6](./accounting.md#6-参数面)）。`genesisLauncher` 不是 initialize 参数：SP 部署默认零地址＝`stakeForGenesis` 入口禁用，部署后由 owner 经 `setGenesisLauncher` 布线（§6）。计息锚为 timestamp 秒（无 `SECONDS_PER_YEAR` 换算常数、无 per-chain 定值、无对应 env 键，[accounting.md §4](./accounting.md#4-计息数学virtual-accrualduty-域零费放行)）。
 - `OutrunStakingPositionUpgradeable` 直接继承 `UUPSUpgradeable`，upgrade authorization 由 `onlyOwner` 控制（decimals 漂移守卫 `DecimalsMismatch` 保留）。
 - `SY` 初始化后保持固定；不新增 `setSY()` 状态转移。
 - 全部资金面状态变更入口（`OutrunStakingPositionUpgradeable.sol::stakeForGenesis` / `::redeem`）挂 `nonReentrant`（transient guard，经 `TokenHelper.sol` 继承 `ReentrancyGuardTransient`）与 `whenNotPaused`；移除该锁或重排内外部调用与状态写入顺序前必须重新论证重入安全。
@@ -18,7 +18,7 @@ staking position 仍以 `OutrunStakingPositionUpgradeable` + `ERC1967Proxy` 部�
 
 ## 2. stakeForGenesis 生命周期（唯一铸造入口，SP 原生物理门）
 
-`OutrunStakingPositionUpgradeable.sol::stakeForGenesis(amountInSY, positionOwner, verseId, minUAssetMinted)`（`nonReentrant` + `whenNotPaused`）是 v1 唯一的铸造入口（面值/价值平价铸出）；步骤 1-8 为同一流程的生命周期概述，与 [accounting.md §3.1](./accounting.md) (a)-(h) 同序；执行序冲突时以 accounting.md §3.1 为准。
+`OutrunStakingPositionUpgradeable.sol::stakeForGenesis(amountInSY, positionOwner, verseId, minUAssetMinted)`（`nonReentrant` + `whenNotPaused`）是 v1 唯一的铸造入口（面值/价值平价铸出）；步骤 1-8 为同一流程的生命周期概述，与 [accounting.md §3.1](./accounting.md#31-stakeforgenesis唯一铸造入口sp-原生物理门) (a)-(h) 同序；执行序冲突时以 accounting.md §3.1 为准。
 
 1. 调用前状态：用户持有 `SY`（或先经 router 换成 `SY`；任意 EOA/合约可直接调用本入口，router 非必经）。
 2. 前置守卫：合约未 paused；`genesisLauncher == address(0)` → `GenesisLauncherNotSet()`（入口禁用态/kill switch，先于一切资金移动）；`amountInSY` 或 `positionOwner` 为零 → `ZeroInput()`；`amountInSY < minStake()` → `MinStakeInsufficient(minStake)`。
@@ -27,17 +27,17 @@ staking position 仍以 `OutrunStakingPositionUpgradeable` + `ERC1967Proxy` 部�
 5. 资产进入与状态写入：`SY` 转入 position 合约；先把 SP `rate` 结算到当前时刻，再生成新 `positionId`，写入五字段 `Position{owner = positionOwner, syStaked = amountInSY, principalDebt = mintedUAsset, accruedInterest = 0, lastRate = rate()（结算后快照）}`——不承接开仓前未结算时间的利息（首次结算利息按开仓时刻起算）。
 6. 铸造与原子交款：`uAsset.mint(address(this), mintedUAsset)`（铸给 SP 自身，SP minter 台账正常入账）→ 对 `genesisLauncher` 精确 approve 恰好 `mintedUAsset` → `IMemeverseLauncher.genesis(verseId, uint128(mintedUAsset), positionOwner)`（`verseId` 原样转发不校验；launcher 自身 revert 属依赖边界整笔回滚）。
 7. 后置断言：`genesis` 返回后 SP 的 uAsset 余额必须回到铸出前基线且对 `genesisLauncher` 的 allowance 为 0，否则 `GenesisUAssetNotConsumed(residualBalance, residualAllowance)` 整笔回滚——部分消费、转回或任何残余都使仓位与铸出一并消失（物理门：铸出资金只能在单笔交易内到达 launcher）。
-8. 完成状态：仓位进入活跃态，即普通仓位（redeem 双腿销债、按 [accounting.md §4](./accounting.md) 计息——v1 零费默认下利息腿恒 0；无额外状态、无锁仓）；成功后双事件 `Stake(positionId, positionOwner, amountInSY, mintedUAsset)` + `StakeForGenesis(positionId, positionOwner, verseId, mintedUAsset)`（[accounting.md §11.2](./accounting.md)）。
+8. 完成状态：仓位进入活跃态，即普通仓位（redeem 双腿销债、按 [accounting.md §4](./accounting.md#4-计息数学virtual-accrualduty-域零费放行) 计息——v1 零费默认下利息腿恒 0；无额外状态、无锁仓）；成功后双事件 `Stake(positionId, positionOwner, amountInSY, mintedUAsset)` + `StakeForGenesis(positionId, positionOwner, verseId, mintedUAsset)`（[accounting.md §11.2](./accounting.md#112-事件全表7-个)）。
 
 ## 3. redeem 生命周期（任意时刻按比例双腿销债）
 
 `OutrunStakingPositionUpgradeable.sol::redeem(positionId, syRedeemed, receiver, tokenOut, minTokenOut)` 为 position owner 专属（`onlyPositionOwner`），无时间门。
 
 1. 前置守卫：合约未 paused；仓位不存在或 caller 非记录 owner → `PositionAccessDenied()`；`receiver == address(0)` 或 `syRedeemed == 0` → `ZeroInput()`；`syRedeemed > syStaked` → `ExceedsPositionBalance(syRedeemed, syStaked)`。
-2. 利息结算（写状态触点）：SP `rate` 结算到当前时刻，本仓 `accruedInterest += Δint`、`lastRate = rate()`（公式与取整见 [accounting.md §4](./accounting.md)；v1 零费默认下 `Δint == 0`）。
+2. 利息结算（写状态触点）：SP `rate` 结算到当前时刻，本仓 `accruedInterest += Δint`、`lastRate = rate()`（公式与取整见 [accounting.md §4](./accounting.md#4-计息数学virtual-accrualduty-域零费放行)；v1 零费默认下 `Δint == 0`）。
 3. 两腿份额计算（不读汇率）：full（`syRedeemed == syStaked`）→ `principalPortion = principalDebt`、`interestPortion = accruedInterest`；partial → 两腿按 `syRedeemed / syStaked` 比例 ceil；partial 耗尽本金（`principalPortion >= principalDebt`）→ `PartialRedeemMustLeaveDebt()`。
 4. 直接 SY 输出 slippage：`tokenOut == SY` 且 `syRedeemed < minTokenOut` → `InsufficientTokenOut`（position 减记前）。
-5. 仓位更新（CEI：状态先于外部调用）：`syStaked -= syRedeemed`、`principalDebt -= principalPortion`、`accruedInterest -= interestPortion`；剩余 `syStaked == 0` 删除仓位（id 空洞）；守恒引用见 [accounting.md §10.1](./accounting.md)。
+5. 仓位更新（CEI：状态先于外部调用）：`syStaked -= syRedeemed`、`principalDebt -= principalPortion`、`accruedInterest -= interestPortion`；剩余 `syStaked == 0` 删除仓位（id 空洞）；守恒引用见 [accounting.md §10.1](./accounting.md#101-核心守恒不变量sy-持仓分解)。
 6. 两腿偿还（利息腿先行）：
    - 利息腿：`interestPortion > 0` 时从调用者 transfer 等值 `uAsset` 至 `protocolTreasury`（不 burn、不冲销台账）。
    - 本金腿：`uAsset.repay(msg.sender, principalPortion)`——burn 调用者余额并等额冲减 SP minter `amountInMinted`。
@@ -53,7 +53,7 @@ staking position 仍以 `OutrunStakingPositionUpgradeable` + `ERC1967Proxy` 部�
 
 ## 6. 参数 setter 状态机
 
-全部 setter 为 `onlyOwner`；参数语义与默认值见 [accounting.md §6](./accounting.md)，错误全表见 [accounting.md §11.1](./accounting.md)。每个 setter 成功即 emit 对应 `Set*` 事件（[accounting.md §11.2](./accounting.md)），失败无状态变化。
+全部 setter 为 `onlyOwner`；参数语义与默认值见 [accounting.md §6](./accounting.md#6-参数面)，错误全表见 [accounting.md §11.1](./accounting.md#111-错误全表14-个)。每个 setter 成功即 emit 对应 `Set*` 事件（[accounting.md §11.2](./accounting.md#112-事件全表7-个)），失败无状态变化。
 
 | setter | 接受条件（全部同时满足） | 拒绝分支（任一即 revert） | 生效范围 |
 | --- | --- | --- | --- |
@@ -67,7 +67,7 @@ setter 语义说明：`duty` 无棘轮但有接受域 `[1e27, DUTY_CAP]`（域�
 ## 7. preview / view 面边界
 
 - preview 族：`previewStake`（quote 铸出量，dust 返 0 而执行 revert，刻意分歧）、`previewRedeem`（两腿 + tokenOut 报价）——均不写状态、不预留 cap、不校验执行期调用者身份（owner 身份属执行期守卫），但镜像执行入口的金额/存在性/读率点失败面。v1 无 genesis 专属 preview（genesis 消费量 == 铸出量，确定性）。
-- 计息视图族：`duty` / `rate` / `rateLastSettledAt` / `currentRate` / `pendingInterest` / `positionDebt`（外推口径，不写状态；字段与语义见 [accounting.md §11.3](./accounting.md)）。
+- 计息视图族：`duty` / `rate` / `rateLastSettledAt` / `currentRate` / `pendingInterest` / `positionDebt`（外推口径，不写状态；字段与语义见 [accounting.md §11.3](./accounting.md#113-视图族position-enumeration-与事件历史)）。
 - preview / view 均不受 SP 级 pause 影响（§8）。
 
 ## 8. Pause / unpause 的影响
@@ -117,4 +117,4 @@ SY pause 不阻断 uAsset 面；两腿偿还的 uAsset 操作不受该级影响�
 
 ### 8.5 跨账本不变量与治理
 
-`uAsset.mintingStatusTable[SP].amountInMinted == Σ positions[id].principalDebt`（应计利息单列不进铸账）仅由代码路径隐式维持，无链上强制；唯一可打破的是 `uAsset.transferMinterDebt`。主网前 `uAsset`/`SP` `owner` 收敛为 timelock/multisig；`transferMinterDebt` 仅限修复无仓位债支撑的错账，活 SP 退役走清偿路径（`setMintingCap`(SP,0) → 存量经 `redeem` 清偿 → `revokeMinter`），禁用于活账本迁移；`setMinStake` 可即时 DoS 新开仓，变更走公示。三行对账式与验收步骤见 [accounting.md §10.2](./accounting.md)。
+`uAsset.mintingStatusTable[SP].amountInMinted == Σ positions[id].principalDebt`（应计利息单列不进铸账）仅由代码路径隐式维持，无链上强制；唯一可打破的是 `uAsset.transferMinterDebt`。主网前 `uAsset`/`SP` `owner` 收敛为 timelock/multisig；`transferMinterDebt` 仅限修复无仓位债支撑的错账，活 SP 退役走清偿路径（`setMintingCap`(SP,0) → 存量经 `redeem` 清偿 → `revokeMinter`），禁用于活账本迁移；`setMinStake` 可即时 DoS 新开仓，变更走公示。三行对账式与验收步骤见 [accounting.md §10.2](./accounting.md#102-position-minter-对账式三行对账式升级--迁移--运营对账验收标准)。

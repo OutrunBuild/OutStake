@@ -2,7 +2,7 @@
 
 本文档是 `docs/spec/` 的入口索引，列出全部规范文档及其职责，并定义规范正文的语言与代码引用约定。
 
-文档分层、规范文本分类、冲突状态机与 ADR 机制的真源见 [docs/ARCHITECTURE.md §4](../ARCHITECTURE.md)；术语定义见 [docs/GLOSSARY.md](../GLOSSARY.md)；实现证据说明见 [docs/IMPLEMENTATION_EVIDENCE.md](../IMPLEMENTATION_EVIDENCE.md)；架构决策记录索引见 [docs/adr/README.md](../adr/README.md)（Git-tracked）。
+文档分层、规范文本分类、冲突状态机与 ADR 机制的真源见 [docs/ARCHITECTURE.md §4](../ARCHITECTURE.md#4-文档分层doc-layering)；术语定义见 [docs/GLOSSARY.md](../GLOSSARY.md)；实现证据说明见 [docs/IMPLEMENTATION_EVIDENCE.md](../IMPLEMENTATION_EVIDENCE.md)；架构决策记录索引见 [docs/adr/README.md](../adr/README.md)（Git-tracked）。
 
 ## 1. 规范集索引
 
@@ -67,7 +67,7 @@
 - 规范中的 `File.sol::<symbol>`（测试写作 `*.t.sol::<test>`）是代码可追溯性引用，不是行内证据标签，也不宣称语义已由代码证明。
 - `script/harness/check-spec-anchors.sh` 校验所有非跳过段落中的代码引用；范围是 `docs/spec/**/*.md` 加 policy `orchestration_rules.spec_anchors.product_truth_root_docs` 列出的根文档，fenced code block 不参与提取。
 - 校验状态 `current` / `stale` / `missing` 由 checker 派生而非手写；baseline v2（`script/harness/spec-anchors-baseline.json`）仅记录 `unresolved_anchors`，流程约定 shrink-only，增长受 gate `spec_baseline_growth` 守卫。
-- 引用应指向实际承载该行为的源码或测试文件；路径与符号解析遵循 fail-closed、external allowlist 与 import closure 规则，完整规则见 [docs/ARCHITECTURE.md §4.2](../ARCHITECTURE.md)。
+- 引用应指向实际承载该行为的源码或测试文件；路径与符号解析遵循 fail-closed、external allowlist 与 import closure 规则，完整规则见 [docs/ARCHITECTURE.md §4.2](../ARCHITECTURE.md#42-规范文本的分类与校验)。
 - ADR 属 Git-tracked Decision 层架构决策记录（`local_only: false`），不是规范正文，也不参与规范集索引；ADR 可自由引用代码以保持清晰可追溯，而开源代码仍不得引用 ADR 或 `docs/`（单向隔离，见 [docs/adr/README.md](../adr/README.md)）。
 
 ## 3. 相关真源

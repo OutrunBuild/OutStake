@@ -164,7 +164,7 @@ v1 `duty = 1e27` 下本清单不触发；本清单为治理前置程序而非链
 
 v1 参数族收缩说明：`mintLtv` / `liquidationLtv` / `liquidationPremium`（三 LTV/premium 族）与 `genesisRateMultiplier` 随无 LTV/无清算/零折扣决策整体删除，无存量迁移面。
 
-- setter 边界校验错误全表见 §11.1；状态机级转移条件表见 [state-machines.md](./state-machines.md) §6。
+- setter 边界校验错误全表见 §11.1；状态机级转移条件表见 [state-machines.md](./state-machines.md#6-参数-setter-状态机) §6。
 - `initialize` 落位同一套参数：init 期零地址/零值 → `ZeroInput()`，`duty` sub-RAY 或越上限 → `ZeroInput` / `DutyCap`；init 期无旧值，无棘轮检查；默认值由部署脚本传入，合约内不硬编码。
 
 ## 7. `redeem` 的按比例双腿销债
@@ -310,7 +310,7 @@ v1 合约变更落地时，测试/不变量以下列条目为验收基准：
 6. **调息边界**：`new < 1e27`（含 0，sub-RAY）revert `ZeroInput`，`new > DUTY_CAP` revert `DutyCap`；`new == 1e27` 合法（零费哨兵放行）；域内 `[1e27, DUTY_CAP = 1000000004431822129783699001]` 任意值一笔可设，两端可设；分段生效——变更时刻前后利息按旧/新 `duty` 各计各的。
 7. **repay 双腿（本金 burn / 利息 transfer）**：redeem 的本金腿减少 SP minter `amountInMinted` 并 burn 调用者余额、利息腿等额转 `protocolTreasury` 且不改 `amountInMinted`/`totalSupply`（除 transfer 的持有人变化）；allowance 不足时依赖边界整笔回退。
 8. **参数面全表回归**：§6/§11.1 每个 setter（`setDuty`/`setGenesisLauncher`/`setMinStake`/`setProtocolTreasury`）的接受/拒绝矩阵与 `Set*` 事件字段；`initialize` 同套校验与零值拒绝。
-9. **暂停矩阵回归**：[state-machines.md](./state-machines.md) §8 矩阵逐行（SP/SY/uAsset 三级对 stakeForGenesis/redeem 的阻断面）；SP 暂停期计息外推继续（运维含义）。
+9. **暂停矩阵回归**：[state-machines.md](./state-machines.md#8-pause--unpause-的影响) §8 矩阵逐行（SP/SY/uAsset 三级对 stakeForGenesis/redeem 的阻断面）；SP 暂停期计息外推继续（运维含义）。
 10. **mint-as-you-accrue 禁令**：计息结算增量本身不铸造（不调用 `uAsset.mint`，`uAsset` totalSupply 不因计息变化，§4）；计息触点（redeem partial、视图外推、setDuty）中视图外推与 setDuty 完全不触 `uAsset.totalSupply()`（自部署起零费下计息增量恒 0），redeem（partial/full）期间 supply 唯一变动为本金腿经 `OutrunUniversalAssetsUpgradeable.sol::repay` burn、恰减 `principalPortion`（零费域同样成立——本金 burn 与 duty 无关）；禁令对 `duty > 1e27` 域的回归由 full redeem 的 supply-only-shrinks-by-burn 断言承载（`test/upgradeable/OutrunStakingPositionUpgradeable.t.sol::test_RedeemFullPaysTwoLegsExactly`）。
 11. **genesis 物理门（`stakeForGenesis`，测试面见 `test/upgradeable/OutrunStakingPositionUpgradeable.t.sol`）**：成功路径后 SP 的 uAsset 余额恒等于调用前（mint→consume 交易内闭环守恒断言）；mock launcher 部分消费 / 转回 → `GenesisUAssetNotConsumed` 整笔回退（无仓位、无铸出）；launcher revert → 无仓位、无 mint；`genesisLauncher == address(0)` → `GenesisLauncherNotSet` 先于资金移动。
 12. **uint128 边界与 minUAssetMinted 下限**：`mintedUAsset > type(uint128).max` → `InvalidParam()`（恰等上限可过）；`mintedUAsset < minUAssetMinted` → `InsufficientUAssetMinted(mintedUAsset, minMinted)`（零值下限为无保护透传）。
