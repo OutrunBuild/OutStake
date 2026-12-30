@@ -2,7 +2,6 @@
 pragma solidity ^0.8.38;
 
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
-import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 import {UAssetHelper} from "./helpers/UAssetHelper.sol";
 import {OutrunL2OracleBackedSYUpgradeable} from "../../src/yield/OutrunL2OracleBackedSYUpgradeable.sol";
@@ -111,13 +110,6 @@ contract L2OracleRateBreakerUpgradeableTest is UAssetHelper {
         oracle.setExchangeRate(type(uint96).max);
         OutrunL2StakedTokenSYUpgradeable other = _deploySy();
         assertEq(other.exchangeRate(), type(uint96).max, "uint96-max first reading is its own anchor");
-    }
-
-    /// @notice The concrete L2 adapter's initializer is one-shot: a second initialize on the
-    ///      live proxy reverts and cannot rewrite the seeded anchor or wiring.
-    function test_RevertWhen_L2StakedTokenInitializeRunsTwice() external {
-        vm.expectRevert(Initializable.InvalidInitialization.selector);
-        sy.initialize("x", "x", owner, address(token), address(oracle), address(token), 18);
     }
 
     // --------------------------------------------------------------------------

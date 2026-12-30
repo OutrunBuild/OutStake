@@ -155,20 +155,26 @@ jobs:
         # Route Halmos's internal forge build through the repo serializer so the
         # build cache/lint baseline stay under the same serialized path as every
         # other compile-capable forge invocation.
+        # Halmos passes --ast --extra-output storageLayout metadata, which
+        # otherwise invalidates the cached full-repo out/ and recompiles all 110
+        # files (~150s) on every CI run just to verify WadRayMathFormal in
+        # test/support/Libraries.t.sol; scope that internal build to that file
+        # with isolated out/cache dirs.
         run: |
           shim="$(mktemp -d)"
-          trap 'rm -rf "$shim"' EXIT
+          trap 'rm -rf "$shim" "$GITHUB_WORKSPACE/out_halmos" "$GITHUB_WORKSPACE/cache_halmos"' EXIT
           cat > "$shim/forge" <<'SHIM'
           #!/usr/bin/env bash
           export PATH="$HALMOS_REAL_PATH"
-          exec bash "$HALMOS_SERIALIZER" "$@"
+          exec bash "$HALMOS_SERIALIZER" "$@" -- test/support/Libraries.t.sol
           SHIM
           chmod +x "$shim/forge"
           export HALMOS_REAL_PATH="$PATH"
           export HALMOS_SERIALIZER="$GITHUB_WORKSPACE/script/harness/forge-serialize.sh"
-          PATH="$shim:$PATH" taskset -c 0-1 "$RUNNER_TEMP/halmos-venv/bin/halmos" \
+          FOUNDRY_OUT=out_halmos FOUNDRY_CACHE_PATH=cache_halmos PATH="$shim:$PATH" taskset -c 0-1 "$RUNNER_TEMP/halmos-venv/bin/halmos" \
             --root "$GITHUB_WORKSPACE" \
             --contract WadRayMathFormal \
+            --forge-build-out out_halmos \
             --solver-timeout-assertion 8000 \
             --no-status
 

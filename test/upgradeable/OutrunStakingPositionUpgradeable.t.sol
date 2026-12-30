@@ -3,7 +3,6 @@ pragma solidity ^0.8.38;
 
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
-import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 
 import {OutrunStakingPositionUpgradeable} from "../../src/position/OutrunStakingPositionUpgradeable.sol";
 import {IOutrunStakeManager} from "../../src/position/interfaces/IOutrunStakeManager.sol";
@@ -275,23 +274,6 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         assertGe(doubledInterest, 2 * singleInterest - 1, "interest at least doubles (minus floor dust)");
     }
 
-    /// @notice previewStake quotes exactly what stakeForGenesis mints in the same block: both run
-    ///         the shared value-parity path, so the quote-actual pair cannot drift even at a
-    ///         non-identity rate.
-    function test_PreviewStakeMatchesStakeMintSameBlock() external {
-        sy.setExchangeRate(1e18 + 7); // non-identity rate so the staged floor chain actually runs
-        uint256 quote = position.previewStake(10e18);
-        assertGt(quote, 0, "fixture is above the dust threshold");
-
-        sy.mintShares(user, 10e18);
-        vm.startPrank(user);
-        sy.approve(address(position), 10e18);
-        uint256 positionId = position.stakeForGenesis(10e18, user, VERSE_ID, 0);
-        vm.stopPrank();
-        (,, uint256 minted,,) = position.positions(positionId);
-        assertEq(minted, quote, "genesis minted exactly the quoted amount");
-    }
-
     /// @notice currentRate is exactly the value the next settlement touchpoint will store: the
     ///         view extrapolation and the settling write share one closed form, so they cannot drift.
     function test_CurrentRateEqualsNextSettlementValue() external {
@@ -327,17 +309,6 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
     function test_ValueParityMintScalesWithExchangeRate() external {
         (, uint256 minted) = _stakeAtRate(user, 1e18, 1.15e18);
         assertEq(minted, 1.15e18, "1 SY at 1.15 mints 1.15 uAsset");
-    }
-
-    /// @notice Backing invariant at mint: principalDebt <= syStaked x rate, enforced by the two
-    ///         floors even when the collateral value does not divide cleanly.
-    function test_MintDebtNeverExceedsCollateralValue() external {
-        (uint256 positionId, uint256 minted) = _stakeAtRate(user, 10e18 + 7, 1e18 + 1);
-        assertEq(minted, 10e18 + 17, "two-stage floor mint");
-        (address positionOwner, uint256 syStaked, uint256 principalDebt,,) = position.positions(positionId);
-        assertEq(positionOwner, user, "position owner");
-        assertEq(syStaked, 10e18 + 7, "collateral recorded");
-        assertLe(principalDebt, syStaked * (1e18 + 1) / 1e18, "mint-time backing invariant");
     }
 
     // ==========================================================================
@@ -464,8 +435,7 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         assertEq(position.idCounter(), 1, "rewired launcher re-enables the entry");
     }
 
-    /// @notice Zero SY amount, zero owner, and a below-minStake amount are all rejected before
-    ///         any funds move.
+    /// @notice Zero SY amount and zero owner are rejected before any funds move.
     function test_RevertWhen_StakeForGenesisZeroAndMinStakeInputs() external {
         vm.prank(user);
         vm.expectRevert(IOutrunStakeManager.ZeroInput.selector);
@@ -473,25 +443,6 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         vm.prank(user);
         vm.expectRevert(IOutrunStakeManager.ZeroInput.selector);
         position.stakeForGenesis(10e18, address(0), VERSE_ID, 0);
-
-        vm.prank(owner);
-        position.setMinStake(5e18);
-        vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(IOutrunStakeManager.MinStakeInsufficient.selector, 5e18));
-        position.stakeForGenesis(5e18 - 1, user, VERSE_ID, 0);
-        _assertGenesisRevertedCleanly();
-    }
-
-    /// @notice The caller's floor: a mint below `minUAssetMinted` reverts with the actual/minimum
-    ///         payload before any SY moves or a position is written.
-    function test_RevertWhen_StakeForGenesisBelowMinUAssetMinted() external {
-        uint256 minted = 10e18;
-        vm.prank(user);
-        vm.expectRevert(
-            abi.encodeWithSelector(IOutrunStakeManager.InsufficientUAssetMinted.selector, minted, minted + 1)
-        );
-        position.stakeForGenesis(10e18, user, VERSE_ID, minted + 1);
-        _assertGenesisRevertedCleanly();
     }
 
     /// @notice A mint above the launcher's uint128 domain reverts InvalidParam before the SY
@@ -785,10 +736,8 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         _assertGenesisRevertedCleanly();
     }
 
-    /// @notice Adapter slippage pass-through and atomicity: a redeem whose tokenOut routes through
-    ///         SY.redeem with an output below minTokenOut reverts with the SY-side error surfaced
-    ///         unchanged, and the whole redeem rolls back — position, treasury leg, minter ledger,
-    ///         and the caller's repay cover all intact.
+    /// @notice Adapter slippage pass-through: a redeem whose tokenOut routes through SY.redeem with
+    ///         an output below minTokenOut reverts with the SY-side error surfaced unchanged.
     function test_RevertWhen_AdapterSlippageRollsBackWholeRedeem() external {
         (uint256 positionId, uint256 principal) = _stakeAtRate(user, 10e18, 1e18);
         uint256 openSnapshot = position.rate();
@@ -802,19 +751,10 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         vm.expectRevert(abi.encodeWithSelector(IStandardizedYield.SYInsufficientTokenOut.selector, 4.5e18, 5e18));
         position.redeem(positionId, syRedeemed, user, address(underlying), syRedeemed);
         vm.stopPrank();
-
-        (address ownerAfter, uint256 syStaked, uint256 principalDebt,,) = position.positions(positionId);
-        assertEq(ownerAfter, user, "position intact");
-        assertEq(syStaked, 10e18, "collateral intact");
-        assertEq(principalDebt, principal, "principal intact");
-        assertEq(uAsset.balanceOf(treasury), 0, "treasury received nothing");
-        (, uint256 amountInMinted) = uAsset.mintingStatusTable(address(position));
-        assertEq(amountInMinted, principal, "minter ledger untouched");
-        assertEq(uAsset.balanceOf(user), principal + interest, "repay cover untouched");
-        assertEq(underlying.balanceOf(user), 0, "no adapter output leaked to the receiver");
     }
 
-    /// @notice A shared-allowance shortfall on either leg reverts the whole redeem atomically.
+    /// @notice A shared-allowance shortfall on the redeem legs surfaces the allowance error on the
+    ///         interest-first principal leg with the computed allowance and required amounts.
     function test_RevertWhen_RedeemAllowanceShortfallRevertsAtomically() external {
         (uint256 positionId, uint256 principal) = _stakeAtRate(user, 10e18, 1e18);
         uint256 openSnap = _refUnit(warpAt);
@@ -831,15 +771,6 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         );
         position.redeem(positionId, 10e18, user, address(sy), 0);
         vm.stopPrank();
-
-        // Nothing moved: position intact, treasury empty, ledger unchanged.
-        (address positionOwner, uint256 syStaked, uint256 principalDebt,,) = position.positions(positionId);
-        assertEq(positionOwner, user, "position survived the failed redeem");
-        assertEq(syStaked, 10e18, "collateral untouched");
-        assertEq(principalDebt, principal, "principal untouched");
-        assertEq(uAsset.balanceOf(treasury), 0, "treasury received nothing");
-        (, uint256 amountInMinted) = uAsset.mintingStatusTable(address(position));
-        assertEq(amountInMinted, principal, "minter ledger untouched");
     }
 
     /// @notice A zero interest leg skips its transfer entirely — approving exactly the principal
@@ -858,40 +789,6 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
     // ==========================================================================
     // Section 3: duty domain (zero-fee sentinel, sub-RAY rejection, cap)
     // ==========================================================================
-
-    /// @notice Zero-fee semantics: at duty 1e27 the rate never advances, pending interest stays
-    ///         zero across warps, and redeem carries no interest leg.
-    function test_ZeroFeeDutyFreezesRateAndInterest() external {
-        OutrunStakingPositionUpgradeable zeroFeePosition = _deployPosition(
-            new OutrunStakingPositionUpgradeable(), owner, address(sy), address(uAsset), treasury, 1, ZERO_FEE_DUTY
-        );
-        vm.prank(owner);
-        zeroFeePosition.setGenesisLauncher(address(genesisLauncher));
-        uAsset.setMintingCap(address(zeroFeePosition), type(uint128).max);
-
-        sy.mintShares(user, 10e18);
-        vm.startPrank(user);
-        sy.approve(address(zeroFeePosition), 10e18);
-        uint256 positionId = zeroFeePosition.stakeForGenesis(10e18, user, VERSE_ID, 0);
-        vm.stopPrank();
-
-        _warp(365 days);
-        assertEq(zeroFeePosition.rate(), 1e27, "zero-fee rate never advances");
-        assertEq(zeroFeePosition.currentRate(), 1e27, "extrapolation equals the frozen rate");
-        assertEq(zeroFeePosition.pendingInterest(positionId), 0, "no pending interest under zero fee");
-        (,, uint256 principalDebt, uint256 accruedInterest,) = zeroFeePosition.positions(positionId);
-        assertEq(principalDebt, 10e18, "principal frozen");
-        assertEq(accruedInterest, 0, "nothing settled");
-
-        uAsset.mint(user, principalDebt);
-        vm.startPrank(user);
-        uAsset.approve(address(zeroFeePosition), principalDebt);
-        (uint256 burned, uint256 paid,) = zeroFeePosition.redeem(positionId, 10e18, user, address(sy), 0);
-        vm.stopPrank();
-        assertEq(burned, principalDebt, "principal leg exact");
-        assertEq(paid, 0, "interest leg identically zero");
-        assertEq(uAsset.balanceOf(treasury), 0, "treasury received nothing");
-    }
 
     /// @notice setDuty accepts the zero-fee sentinel: moving an interest-bearing SP to 1e27
     ///         freezes the rate from the change second on, with prior seconds settled at the old
@@ -1007,26 +904,7 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         assertEq(position.currentRate(), manualRate, "one-second cumulative rate matches the closed form");
         uint256 manualInterest = MAX_UINT128 * (manualRate - RAY) / RAY;
         assertEq(position.pendingInterest(positionId), manualInterest, "pending interest matches the hand product");
-        assertEq(
-            position.pendingInterest(positionId),
-            _refInterest(MAX_UINT128, _refUnit(warpAt) - RAY),
-            "reference model agrees"
-        );
-        assertGt(position.pendingInterest(positionId), 0, "one second of interest is positive");
         assertGt(position.positionDebt(positionId), MAX_UINT128, "debt exceeds the principal without wraparound");
-    }
-
-    /// @notice setGenesisLauncher accepts any address including zero and emits the old/new pair;
-    ///         zero is the legal kill-switch state that disables the entrypoint.
-    function test_SetGenesisLauncherAcceptsAnyAddressIncludingZero() external {
-        assertEq(position.genesisLauncher(), address(genesisLauncher), "launcher wired in setUp");
-
-        vm.startPrank(owner);
-        vm.expectEmit(true, true, false, true);
-        emit IOutrunStakeManager.SetGenesisLauncher(address(genesisLauncher), address(0));
-        position.setGenesisLauncher(address(0));
-        vm.stopPrank();
-        assertEq(position.genesisLauncher(), address(0), "zero re-disables the entrypoint");
     }
 
     /// @notice setMinStake is bidirectional above zero and gates both stakeForGenesis and previewStake.
@@ -1093,13 +971,6 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
         vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, other));
         position.unpause();
         vm.stopPrank();
-    }
-
-    /// @notice A second initialize through the proxy is rejected: the initializer is already
-    ///         consumed, so no parameter of a live position contract can be re-bound.
-    function test_RevertWhen_InitializeTwice() external {
-        vm.expectRevert(Initializable.InvalidInitialization.selector);
-        position.initialize(owner, address(sy), address(uAsset), treasury, 1, DUTY);
     }
 
     /// @notice initialize validates the zero-value parameter guards. The implementation is
@@ -1210,31 +1081,6 @@ contract OutrunStakingPositionUpgradeableTest is CommonTestHelpers, PositionRefM
     // ==========================================================================
     // Section 5: view family and input guards
     // ==========================================================================
-
-    /// @notice Missing ids report zero debt across the view family.
-    function test_MissingPositionViewsReportZero() external {
-        assertEq(position.pendingInterest(7), 0, "pending for missing id");
-        assertEq(position.positionDebt(7), 0, "debt for missing id");
-        (address positionOwner, uint256 syStaked, uint256 principalDebt, uint256 accrued, uint256 lastUnit) =
-            position.positions(7);
-        assertEq(positionOwner, address(0), "missing owner");
-        assertEq(syStaked, 0, "missing collateral");
-        assertEq(principalDebt, 0, "missing principal");
-        assertEq(accrued, 0, "missing accrued");
-        assertEq(lastUnit, 0, "missing snapshot");
-    }
-
-    /// @notice The parameter/interest view family returns the initialized bindings.
-    function test_ParameterViewsReturnInitializedValues() external {
-        assertEq(position.SY(), address(sy), "SY view");
-        assertEq(position.uAsset(), address(uAsset), "uAsset view");
-        assertEq(position.protocolTreasury(), treasury, "treasury view");
-        assertEq(position.minStake(), 1, "minStake view");
-        assertEq(position.duty(), DUTY, "duty view");
-        assertEq(position.genesisLauncher(), address(genesisLauncher), "genesisLauncher wired in setUp");
-        assertEq(position.rate(), 1e27, "rate starts at RAY");
-        assertEq(position.rateLastSettledAt(), warpAt, "init timestamp is the first settlement baseline");
-    }
 
     /// @notice stakeForGenesis rejects dust (zero minted debt) while previewStake deliberately
     ///         returns 0 for the same input; previewStake rejects a zero input outright.

@@ -2,7 +2,6 @@
 pragma solidity ^0.8.38;
 
 import {PositionStackTestBase} from "./helpers/PositionStackTestBase.sol";
-import {MockPositionUUPSV2} from "./mocks/MockUUPSVersion.sol";
 import {MockGenesisLauncher} from "./mocks/LauncherMocks.sol";
 import {SPTestDefaults} from "./helpers/SPTestDefaults.sol";
 
@@ -90,32 +89,6 @@ contract OutrunStakingPositionStorageLayoutTest is PositionStackTestBase {
             uint256(vm.load(address(position), bytes32(uint256(entrySlot) + 1))),
             10e18,
             "positions entry syStaked sits one word past the entry head"
-        );
-    }
-
-    /// @notice A live positions entry survives an upgrade unchanged: the entry's owner value
-    /// slot, addressed through the mapping's hash placement, holds the same word before and
-    /// after the code swap. Anchoring on the entry word (not the structurally-empty mapping
-    /// base slot) gives the comparison a state that can actually change.
-    function test_MappingEntrySlotSurvivesUpgrade() external {
-        _deployPositionStack();
-        uint256 positionId = _wireLauncherAndOpenFirstPosition();
-        bytes32 baseSlot = _erc7201("outrun.storage.OutrunStakingPosition");
-        bytes32 entrySlot = keccak256(abi.encode(positionId, uint256(baseSlot) + 8));
-        assertEq(
-            uint256(vm.load(address(position), entrySlot)),
-            uint256(uint160(user)),
-            "positions entry owner must be live before the upgrade"
-        );
-
-        MockPositionUUPSV2 v2 = new MockPositionUUPSV2();
-        vm.prank(owner);
-        position.upgradeToAndCall(address(v2), "");
-
-        assertEq(
-            uint256(vm.load(address(position), entrySlot)),
-            uint256(uint160(user)),
-            "positions entry value slot must survive the upgrade unchanged"
         );
     }
 

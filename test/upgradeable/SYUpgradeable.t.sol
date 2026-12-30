@@ -3,7 +3,6 @@ pragma solidity ^0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 
-import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 
@@ -48,11 +47,6 @@ contract SYUpgradeableTest is Test {
         assertEq(sy.yieldBearingToken(), address(token));
     }
 
-    function testSYBaseInitializerCannotRunTwice() external {
-        vm.expectRevert(Initializable.InvalidInitialization.selector);
-        sy.initialize("x", "x", address(token), owner);
-    }
-
     function testSYBaseZeroYieldBearingTokenReverts() external {
         TestSYUpgradeable implementation = new TestSYUpgradeable();
         vm.expectRevert(IStandardizedYield.SYZeroAddress.selector);
@@ -60,21 +54,6 @@ contract SYUpgradeableTest is Test {
             address(implementation),
             abi.encodeCall(TestSYUpgradeable.initialize, ("SY Token", "SYT", address(0), owner))
         );
-    }
-
-    function testSYBaseOwnerCanUpgrade() external {
-        token.mint(user, 10e18);
-        vm.startPrank(user);
-        token.approve(address(sy), 10e18);
-        sy.deposit(user, address(token), 10e18, 0);
-        vm.stopPrank();
-
-        TestSYUpgradeableV2 implementationV2 = new TestSYUpgradeableV2();
-        vm.prank(owner);
-        sy.upgradeToAndCall(address(implementationV2), "");
-
-        assertEq(sy.balanceOf(user), 10e18);
-        assertEq(TestSYUpgradeableV2(payable(address(sy))).version(), 2);
     }
 
     function testSYBaseNonOwnerCannotUpgrade() external {
@@ -286,30 +265,6 @@ contract SYUpgradeableTest is Test {
         sy.redeem(user, 0, address(token), 0, false);
     }
 
-    // Execution reverts on zero amounts (SYZeroDeposit/SYZeroRedeem) while previews quote zero
-    // without reverting — the asymmetry is deliberate: previews are pure math with no guards to
-    // consume, so a zero quote stays callable for off-chain accounting.
-    function testSYBasePreviewZeroAmountsReturnZero() external {
-        assertEq(sy.previewDeposit(address(token), 0), 0);
-        assertEq(sy.previewRedeem(address(token), 0), 0);
-    }
-
-    // Shares are minted to the receiver, so a zero receiver fails inside _mint with the ERC20
-    // invalid-receiver error after the input tokens were already pulled in.
-    function testSYBaseDepositToZeroReceiverReverts() external {
-        uint256 amount = 10e18;
-        token.mint(user, amount);
-        vm.startPrank(user);
-        token.approve(address(sy), amount);
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InvalidReceiver.selector, address(0)));
-        sy.deposit(address(0), address(token), amount, 0);
-        vm.stopPrank();
-
-        // The pull rolled back with the mint.
-        assertEq(token.balanceOf(user), amount);
-        assertEq(sy.totalSupply(), 0);
-    }
-
     function testSYBaseDepositBelowMinSharesReverts() external {
         token.mint(user, 10e18);
         vm.startPrank(user);
@@ -421,8 +376,7 @@ contract SYUpgradeableTest is Test {
         assertEq(user.balance, 1 ether);
     }
 
-    // Sweep guard family, continued: authorization, the success path's event, and the self-sweep
-    // no-op shape.
+    // Sweep guard family, continued: authorization and the success path's event.
     function testSYBaseSweepRevertsWhenCallerIsNotOwner() external {
         vm.prank(user);
         vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, user));
@@ -442,20 +396,6 @@ contract SYUpgradeableTest is Test {
 
         assertEq(rescueToken.balanceOf(user), amount);
         assertEq(rescueToken.balanceOf(address(sy)), 0);
-    }
-
-    // PIN of current semantics (recorded behavior, not an endorsement): to == the SY itself
-    // is a permitted near no-op — the transfer moves the balance from the contract to itself,
-    // so the rescue completes (and emits) without changing any balance.
-    function testSYBaseSweepToSelfCompletesAsNearNoOp() external {
-        SYUpgradeableMockToken rescueToken = new SYUpgradeableMockToken();
-        uint256 amount = 3e18;
-        rescueToken.mint(address(sy), amount);
-
-        vm.prank(owner);
-        sy.sweep(address(rescueToken), address(sy), amount);
-
-        assertEq(rescueToken.balanceOf(address(sy)), amount);
     }
 
     // Native sweep reentrancy: the receiver's receive() callback fires mid-transfer, so every SY

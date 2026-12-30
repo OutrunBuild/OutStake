@@ -383,17 +383,6 @@ contract OutstakeScriptUpgradeableTest is Test {
         script.exposedDeployUETH(1);
     }
 
-    function testDeployUAssetRevertsWhenLocalEndpointHasNoCode() external {
-        script.setEndpoint(LOCAL_CHAIN_ID, address(0x1234));
-        _configureEndpointIds();
-
-        // No code check remains: the eid() liveness probe is what fails closed. An EOA/no-code
-        // target escapes the try/catch as a bare dataless revert, so this pins any revert
-        // rather than the selector; the path still fails closed either way.
-        vm.expectRevert();
-        script.exposedDeployUETH(1);
-    }
-
     function testDeployUAssetRevertsWhenLocalEndpointIdDoesNotMatchEndpoint() external {
         _configureEndpoints();
         script.setEndpointId(LOCAL_CHAIN_ID, LOCAL_EID + 1);

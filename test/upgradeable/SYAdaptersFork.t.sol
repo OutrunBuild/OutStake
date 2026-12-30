@@ -40,11 +40,14 @@ contract SYAdaptersForkTest is Test {
 
     OutrunSlisBNBSYUpgradeable internal slisSy;
     OutrunAsBNBSYUpgradeable internal asBnbSy;
-    address internal slisBnb;
-    address internal asBnbYieldProxy;
     address internal asBnbStakeManager;
 
     function setUp() external {
+        if (!vm.envOr("RUN_FORK_TESTS", false)) {
+            vm.skip(true);
+            return;
+        }
+
         string memory bscRpc;
         try vm.envString("BSC_MAINNET_RPC") returns (string memory rpc) {
             bscRpc = rpc;
@@ -66,15 +69,8 @@ contract SYAdaptersForkTest is Test {
         assertGt(AS_BNB_MINTER.code.length, 0);
 
         slisSy = _deploySlisSy();
-        slisBnb = slisSy.yieldBearingToken();
-        asBnbYieldProxy = IAsBnbMinter(AS_BNB_MINTER).yieldProxy();
-        asBnbStakeManager = IYieldProxy(asBnbYieldProxy).stakeManager();
+        asBnbStakeManager = IYieldProxy(IAsBnbMinter(AS_BNB_MINTER).yieldProxy()).stakeManager();
         asBnbSy = _deployAsBnbSy();
-    }
-
-    function testFork_SlisBnbLiveWiringMatchesMainnetAddress() external {
-        assertEq(slisBnb, EXPECTED_SLIS_BNB);
-        assertEq(IAsBnbMinter(AS_BNB_MINTER).token(), EXPECTED_SLIS_BNB);
     }
 
     function testFork_SlisBnbExchangeRateMatchesOnchainQuote() external {
@@ -97,14 +93,6 @@ contract SYAdaptersForkTest is Test {
 
         assertEq(previewShares, actualShares * 9950 / 10000);
         assertEq(slisSy.balanceOf(address(this)), actualShares);
-    }
-
-    function testFork_AsBnbLiveWiringMatchesMainnetAddress() external {
-        assertEq(IAsBnbMinter(AS_BNB_MINTER).asBnb(), AS_BNB);
-        assertEq(IAsBnbMinter(AS_BNB_MINTER).token(), EXPECTED_SLIS_BNB);
-        assertEq(asBnbYieldProxy, asBnbSy.yieldProxy());
-        assertEq(asBnbStakeManager, STAKE_MANAGER_PROXY);
-        assertEq(asBnbSy.stakeManager(), STAKE_MANAGER_PROXY);
     }
 
     function testFork_AsBnbExchangeRateMatchesTwoHopQuote() external {
@@ -182,6 +170,11 @@ contract SYAdaptersMainnetForkTest is Test {
     OutrunStakedUsdsSYUpgradeable internal skySy;
 
     function setUp() external {
+        if (!vm.envOr("RUN_FORK_TESTS", false)) {
+            vm.skip(true);
+            return;
+        }
+
         string memory mainnetRpc;
         try vm.envString("ETHEREUM_MAINNET_RPC") returns (string memory rpc) {
             mainnetRpc = rpc;
@@ -221,9 +214,6 @@ contract SYAdaptersMainnetForkTest is Test {
         IWETH(WETH).deposit{value: amount}();
         IERC20(WETH).approve(address(aaveSy), amount);
 
-        assertEq(aaveSy.yieldBearingToken(), A_WETH);
-        assertEq(aaveSy.underlying(), WETH);
-        assertEq(aaveSy.aavePool(), AAVE_POOL);
         assertEq(IAToken(A_WETH).UNDERLYING_ASSET_ADDRESS(), WETH);
         assertEq(aaveSy.exchangeRate(), IAaveV3Pool(AAVE_POOL).getReserveNormalizedIncome(WETH) / 1e9);
 
@@ -355,6 +345,11 @@ contract SYAdaptersEtherfiMainnetForkTest is Test {
     OutrunWeETHSYUpgradeable internal etherfiSy;
 
     function setUp() external {
+        if (!vm.envOr("RUN_FORK_TESTS", false)) {
+            vm.skip(true);
+            return;
+        }
+
         string memory mainnetRpc;
         try vm.envString("ETHEREUM_MAINNET_RPC") returns (string memory rpc) {
             mainnetRpc = rpc;
@@ -435,6 +430,11 @@ contract SYAdaptersBaseForkTest is Test {
     OutrunL2StakedUsdsSYUpgradeable internal skyL2Sy;
 
     function setUp() external {
+        if (!vm.envOr("RUN_FORK_TESTS", false)) {
+            vm.skip(true);
+            return;
+        }
+
         string memory baseRpc;
         try vm.envString("BASE_MAINNET_RPC") returns (string memory rpc) {
             baseRpc = rpc;

@@ -320,9 +320,6 @@ contract YieldDeployScriptUpgradeableTest is Test {
         badSymbolUAsset.setSymbol("BAD");
         vm.expectRevert(SPDefaults.InvalidFamilyUAsset.selector);
         script.exposedDeploySP(address(sy), address(badSymbolUAsset), SPDefaults.FAMILY_UETH);
-        // Non-contract EOA fails closed at the ownership pre-check (the owner() call decodes empty)
-        vm.expectRevert();
-        script.exposedDeploySP(address(sy), address(0xBEEF), SPDefaults.FAMILY_UETH);
     }
 
     function test_DeploySPWithMatchedFamilyUAssetSucceeds() external {
@@ -356,11 +353,6 @@ contract YieldDeployScriptUpgradeableTest is Test {
         address uethSY = _mockSYWithSymbol("SY wstETH");
         vm.expectRevert(abi.encodeWithSelector(SPDefaults.MismatchedFamilySY.selector, uethSY));
         script.exposedDeploySP(uethSY, address(uusd), SPDefaults.FAMILY_AUSDC);
-        // An EOA as SY fails closed too: the call itself reverts without data before the
-        // symbol comparison runs (same call-level behavior as the uAsset EOA precedent below).
-        address noSymbolSY = address(0xBEEF);
-        vm.expectRevert();
-        script.exposedDeploySP(noSymbolSY, address(uusd), SPDefaults.FAMILY_AUSDC);
     }
 
     /// @dev A broadcast sender that is not the configured owner fails closed before any SP

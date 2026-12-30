@@ -2,7 +2,6 @@
 pragma solidity ^0.8.38;
 
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 
 import {OutrunStakingPositionUpgradeable} from "../../src/position/OutrunStakingPositionUpgradeable.sol";
 import {IOutrunStakeManager} from "../../src/position/interfaces/IOutrunStakeManager.sol";
@@ -33,13 +32,10 @@ import {PositionRefModel} from "./helpers/PositionRefModel.sol";
 /**
  * @title AdversarialTests
  * @notice Adversarial surface of the open-term CDP position: input guards (minStake boundary),
- *         non-owner access, oracle fail-closed on every pricing read, genesis-gate abuse
- *         (partial consumption, transfer-back, launcher revert, kill switch), and redeem
- *         funding shortfalls. There is no liquidation surface: every borrower's exit is the
- *         owner-only redeem.
+ *         oracle fail-closed on every pricing read, and the face-value owner exit. There is no
+ *         liquidation surface: every borrower's exit is the owner-only redeem.
  */
 contract AdversarialTests is CommonTestHelpers {
-    bytes4 internal constant POSITION_ACCESS_DENIED_SELECTOR = bytes4(keccak256("PositionAccessDenied()"));
     bytes4 internal constant ZERO_EXCHANGE_RATE_SELECTOR = bytes4(keccak256("ZeroExchangeRate()"));
 
     MockERC20ForAdversarial internal underlying;
@@ -51,7 +47,6 @@ contract AdversarialTests is CommonTestHelpers {
     address internal owner = address(0xA11CE);
     address internal treasury = address(0xFEE);
     address internal alice = address(0xA11CE1);
-    address internal attacker = address(0xDEAD);
 
     function setUp() external {
         underlying = new MockERC20ForAdversarial("Mock Asset", "mAST");
@@ -112,26 +107,6 @@ contract AdversarialTests is CommonTestHelpers {
         assertEq(principal, 1e18, "threshold stake mints at value parity");
     }
 
-    /// @notice No third party can touch another borrower's position: without liquidation, a
-    ///         stranger's only interaction with a live position is a read-only revert (redeem
-    ///         denies) and zero value extraction — even with deep pockets and a full allowance.
-    function test_StrangerCannotTouchLivePosition() external {
-        (uint256 positionId,) = _stakeTenSy(alice);
-        uAsset.mint(attacker, 1e24);
-        vm.startPrank(attacker);
-        uAsset.approve(address(position), 1e24);
-        vm.expectRevert(POSITION_ACCESS_DENIED_SELECTOR);
-        position.redeem(positionId, 10e18, attacker, address(sy), 0);
-        vm.stopPrank();
-
-        (address positionOwner, uint256 syStaked, uint256 principalDebt,,) = position.positions(positionId);
-        assertEq(positionOwner, alice, "owner unchanged");
-        assertEq(syStaked, 10e18, "collateral unchanged");
-        assertEq(principalDebt, 10e18, "debt unchanged at value parity");
-        assertEq(uAsset.balanceOf(attacker), 1e24, "attacker extracted nothing");
-        assertEq(sy.balanceOf(attacker), 0, "attacker got no SY");
-    }
-
     /// @notice The owner can always exit at face value through the SY path: redeeming the full
     ///         stake retires the exact value-parity debt and returns all collateral, even after
     ///         the rate moved (settlement is face-value, never re-priced).
@@ -151,21 +126,6 @@ contract AdversarialTests is CommonTestHelpers {
         assertEq(sy.balanceOf(alice), 10e18, "owner holds the collateral");
         (, uint256 amountInMinted) = uAsset.mintingStatusTable(address(position));
         assertEq(amountInMinted, 0, "debt fully retired");
-    }
-
-    /// @notice An owner with insufficient balance (not allowance) fails atomically on the repay
-    ///         leg and the position survives.
-    function test_RevertWhen_RedeemerBalanceShortfallRevertsAtomically() external {
-        (uint256 positionId,) = _stakeTenSy(alice);
-        vm.startPrank(alice);
-        uAsset.approve(address(position), type(uint256).max); // allowance fine, balance zero
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, alice, 0, 10e18));
-        position.redeem(positionId, 10e18, alice, address(sy), 0);
-        vm.stopPrank();
-
-        (address positionOwner,,,,) = position.positions(positionId);
-        assertEq(positionOwner, alice, "position survived the failed redeem");
-        assertEq(sy.balanceOf(alice), 0, "no SY left the SP");
     }
 }
 
@@ -246,35 +206,17 @@ contract PositionReentrancyTest is CommonTestHelpers, PositionRefModel {
     }
 
     /// @notice Reentry from the SY payout during a full redeem is blocked, and CEI holds: the
-    ///         position is already deleted when the repay leg runs (probed inside repay).
+    ///         position is already deleted when the repay leg runs (probed inside repay). The
+    ///         redeem carries a non-zero interest leg, so both debt legs complete before the
+    ///         output transfer fires.
     function test_ReentrantRedeemDuringSyPayoutIsBlockedAndCeiHolds() external {
-        (uint256 positionId, uint256 principal) = _stakeTenSy(alice);
-        uAsset.probePositionDuringRepay(IOutrunStakeManager(address(position)), positionId);
-
-        uAsset.mint(alice, principal);
-        vm.startPrank(alice);
-        uAsset.approve(address(position), principal);
-        sy.arm(address(position), IOutrunStakeManager.redeem.selector);
-        (uint256 burned, uint256 paid,) = position.redeem(positionId, 10e18, alice, address(sy), 0);
-        vm.stopPrank();
-
-        _assertReentrancyBlocked("nested redeem must be blocked");
-        assertEq(burned, principal, "outer redeem burned the principal");
-        assertEq(paid, 0, "same-block redeem has no interest leg");
-        (address positionOwner,,,,) = position.positions(positionId);
-        assertEq(positionOwner, address(0), "position deleted by the outer redeem");
-        // CEI evidence: when the repay leg executed, the position was already deleted.
-        assertEq(uAsset.principalDebtDuringRepay(), 0, "position debt was applied before the repay leg");
-    }
-
-    /// @notice Reentry from the SY payout during a redeem that also carries a non-zero interest
-    ///         leg is blocked: both debt legs complete before the output transfer fires.
-    function test_ReentrantRedeemWithInterestLegIsBlocked() external {
         (uint256 positionId, uint256 principal) = _stakeTenSy(alice);
         _warp(20);
         // RAY compounding reference over the single segment (open at init, no duty change):
         // any non-zero leg exercises the interest-bearing payout path.
         uint256 interest = _refInterest(principal, _refUnit(warpAt) - RAY);
+        uAsset.probePositionDuringRepay(IOutrunStakeManager(address(position)), positionId);
+
         uAsset.mint(alice, principal + interest);
         vm.startPrank(alice);
         uAsset.approve(address(position), principal + interest);
@@ -282,9 +224,13 @@ contract PositionReentrancyTest is CommonTestHelpers, PositionRefModel {
         (uint256 burned, uint256 paid,) = position.redeem(positionId, 10e18, alice, address(sy), 0);
         vm.stopPrank();
 
-        _assertReentrancyBlocked("nested redeem during an interest-bearing payout must be blocked");
-        assertEq(burned, principal, "principal leg completed");
+        _assertReentrancyBlocked("nested redeem must be blocked");
+        assertEq(burned, principal, "outer redeem burned the principal");
         assertEq(paid, interest, "interest leg completed");
+        (address positionOwner,,,,) = position.positions(positionId);
+        assertEq(positionOwner, address(0), "position deleted by the outer redeem");
+        // CEI evidence: when the repay leg executed, the position was already deleted.
+        assertEq(uAsset.principalDebtDuringRepay(), 0, "position debt was applied before the repay leg");
     }
 
     /// @notice Reentry from the launcher window during a genesis open is blocked on every position

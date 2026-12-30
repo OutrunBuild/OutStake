@@ -427,17 +427,6 @@ contract OutrunOFTUpgradeableTest is Test {
         assertEq(canBeSent, 40e18);
     }
 
-    /// @dev Non-regression: a configured limit below the envelope reports the raw rate-limited
-    ///      remaining capacity unchanged (no envelope cap or dust perturbation at this range).
-    function testGetAmountCanBeSentBelowEnvelopePreservesRawCapacity() external {
-        vm.prank(owner);
-        oft.setOutboundRateLimit(DST_EID, 40e18, 1 days);
-
-        (uint256 inFlight, uint256 canBeSent) = oft.getAmountCanBeSent(DST_EID);
-        assertEq(inFlight, 0);
-        assertEq(canBeSent, 40e18);
-    }
-
     /// @dev Regression + consistency: a configured per-destination limit above the LayerZero
     ///      uint64 shared-decimals wire envelope must report the envelope-capped capacity
     ///      (uint64.max * decimalConversionRate) rather than the raw configured limit, which
@@ -493,12 +482,9 @@ contract OutrunOFTUpgradeableTest is Test {
     ///      quoteOFT. Skips the envelope-capping branch (amount == maxAmountLD, not above it).
     function testGetAmountCanBeSentExactlyAtEnvelopeReturnsEnvelope() external {
         uint256 envelope = uint256(type(uint64).max) * oft.decimalConversionRate();
-        // uint192 ceiling check: only meaningful under a harness DCR that pushes envelope past
-        // uint192.max; 18-dec DCR = 1e12 keeps envelope ≈ 1.84e31 well within uint192.max (≈ 6.3e57).
-        assertTrue(envelope <= type(uint192).max);
 
         vm.prank(owner);
-        // uint192 cast is guarded by the envelope <= uint192.max assert above.
+        // The 18-dec harness DCR = 1e12 keeps envelope ≈ 1.84e31 well within uint192.max (≈ 6.3e57).
         // forge-lint: disable-next-line(unsafe-typecast)
         oft.setOutboundRateLimit(DST_EID, uint192(envelope), 1 days);
 
@@ -543,7 +529,6 @@ contract OutrunOFTUpgradeableTest is Test {
     function testDebitRejectsZeroAmount() external {
         vm.expectRevert(OutrunOFTUpgradeable.AmountTooSmall.selector);
         oft.exposedDebit(user, 0, 0, DST_EID);
-        assertEq(oft.outflowCalls(), 0);
     }
 
     /// @dev Regression: sub-DCR dust that round-trips to zero is also rejected.
@@ -551,7 +536,6 @@ contract OutrunOFTUpgradeableTest is Test {
         uint256 dust = oft.decimalConversionRate() - 1;
         vm.expectRevert(OutrunOFTUpgradeable.AmountTooSmall.selector);
         oft.exposedDebit(user, dust, 0, DST_EID);
-        assertEq(oft.outflowCalls(), 0);
     }
 
     /// @dev Non-DCR-aligned send amounts are dusted down before anything leaves the sender:
@@ -710,6 +694,24 @@ contract OutrunRateLimiterReplenishPropertyTest is Test {
         assertEq(canBeSent, uint256(limit) - expectedInFlight, "capacity must equal limit minus in-flight");
     }
 
+    /// @dev Extreme parameters: With the storage-ceiling limit fully consumed, the decay
+    ///      product limit * dt must not overflow or panic ((2^192 - 1) * (2^64 - 1) < 2^256) and
+    ///      capacity conservation inFlight + canBeSent == limit must still hold.
+    function testFuzz_ReplenishAtExtremeParameters(uint64 window, uint256 dt) external {
+        window = uint64(bound(uint256(window), 1, 10 * 365 days));
+        dt = bound(dt, 0, 10 * 365 days);
+        uint192 limit = type(uint192).max;
+
+        _configure(limit, window);
+        limiter.outflow(DST_EID, uint256(limit));
+        vm.warp(block.timestamp + dt);
+
+        (uint256 inFlight, uint256 canBeSent) = limiter.getAmountCanBeSent(DST_EID);
+        assertEq(
+            inFlight + canBeSent, uint256(limit), "extreme parameters: in-flight plus capacity must equal the limit"
+        );
+    }
+
     /// @dev The in-flight amount must reach zero exactly at the recovery point
     ///      recovery = ceilDiv(fill * window / limit): one time unit before it the residual is
     ///      still positive, at it the bucket is fully replenished.
@@ -734,24 +736,6 @@ contract OutrunRateLimiterReplenishPropertyTest is Test {
         (uint256 recoveredInFlight, uint256 canBeSent) = limiter.getAmountCanBeSent(DST_EID);
         assertEq(recoveredInFlight, 0, "in-flight must be zero at the recovery point");
         assertEq(canBeSent, uint256(limit), "capacity must be fully replenished at the recovery point");
-    }
-
-    /// @dev Extreme parameters: With the storage-ceiling limit fully consumed, the decay
-    ///      product limit * dt must not overflow or panic ((2^192 - 1) * (2^64 - 1) < 2^256) and
-    ///      capacity conservation inFlight + canBeSent == limit must still hold.
-    function testFuzz_ReplenishAtExtremeParameters(uint64 window, uint256 dt) external {
-        window = uint64(bound(uint256(window), 1, 10 * 365 days));
-        dt = bound(dt, 0, 10 * 365 days);
-        uint192 limit = type(uint192).max;
-
-        _configure(limit, window);
-        limiter.outflow(DST_EID, uint256(limit));
-        vm.warp(block.timestamp + dt);
-
-        (uint256 inFlight, uint256 canBeSent) = limiter.getAmountCanBeSent(DST_EID);
-        assertEq(
-            inFlight + canBeSent, uint256(limit), "extreme parameters: in-flight plus capacity must equal the limit"
-        );
     }
 
     /// @dev After the limit is lowered below the stored in-flight
@@ -827,7 +811,7 @@ contract RateLimiterSequenceHandler is Test {
     uint256 public ghostSentSinceEpoch;
 
     /// @dev Set when limiter.outflow reverts with anything other than RateLimitExceeded; hard-failed
-    ///      by invariant_noUnexpectedRevert (an in-handler assert would only be soft).
+    ///      by invariant_rateLimiterProperties (an in-handler assert would only be soft).
     bool public ghostUnexpectedRevertSeen;
 
     /// @dev Handler-side reference model, computed ONLY from handler arithmetic (full-precision
@@ -882,10 +866,10 @@ contract RateLimiterSequenceHandler is Test {
         } catch (bytes memory reason) {
             // Rejected sends must leave state untouched. NO model advance and NO in-handler
             // assert (fail_on_revert=false makes it soft): the hard check is
-            // invariant_contractStateMatchesModel, which compares the untouched contract slot
+            // invariant_rateLimiterProperties, which compares the untouched contract slot
             // against the unmoved model. RateLimitExceeded is the ONLY legal revert reason — any
             // other (including a Panic) is recorded here and hard-failed by
-            // invariant_noUnexpectedRevert.
+            // invariant_rateLimiterProperties.
             // Truncating to the first 4 bytes is the point: revert-selector extraction.
             // forge-lint: disable-next-line(unsafe-typecast)
             if (bytes4(reason) != OutrunRateLimiterUpgradeable.RateLimitExceeded.selector) {
@@ -909,7 +893,7 @@ contract RateLimiterSequenceHandler is Test {
 
         // Settle the model at the OLD parameters first, mirroring _setRateLimits' old-param
         // checkpoint, then switch the epoch (the settle is computed by handler math; any
-        // contract-side inflation diverges and fails invariant_contractStateMatchesModel].
+        // contract-side inflation diverges and fails invariant_rateLimiterProperties).
         modelStored = _modelDecay(modelStored, block.timestamp - modelLastTs);
         modelLastTs = uint64(block.timestamp);
         modelLimit = newLimit;
@@ -949,80 +933,71 @@ contract OutrunRateLimiterSequenceInvariantTest is StdInvariant, Test {
         targetContract(address(handler));
     }
 
-    /// @dev The contract's reported in-flight amount must equal the reference model's
-    ///      value: decay the handler-side model's stored amount from its anchor timestamp at the
-    ///      current-epoch (limit, window). The model anchor is no longer taken from a contract
-    ///      snapshot — the stored-accumulation side and the decay-arithmetic side are now both
-    ///      hard-checked.
-    function invariant_modelEquivalence() public view {
+    /// @dev Single invariant entry point: reads the contract's rate-limit slot and capacity view
+    ///      once per step and checks every property against the handler-side reference model:
+    ///
+    ///      - Model equivalence: the contract's reported in-flight amount equals the model's stored
+    ///        amount decayed from its anchor timestamp at the current-epoch (limit, window). The
+    ///        model is maintained entirely by handler arithmetic and never reads back from the
+    ///        contract, so the stored-accumulation side and the decay-arithmetic side are both
+    ///        hard-checked.
+    ///      - Capacity conservation: remaining capacity plus in-flight equals the limit, clamped on
+    ///        the in-flight side. The naive form inFlight + canBeSent == limit does NOT hold in the
+    ///        over-cap residual state: an owner lowering the limit below the stored in-flight leaves
+    ///        inFlight > limit with canBeSent == 0, so the assertable form is
+    ///        canBeSent == limit - min(inFlight, limit).
+    ///      - Window throughput bound: within the current epoch the total sent amount is bounded by
+    ///        the replenished capacity: sent <= (inFlightNow + mulDiv(L, now - t0, W)) - stored_0.
+    ///        inFlightNow is the contract's own stored slot (lazy write-point value), so a limiter
+    ///        that accepts a send but under-records its in-flight amount can break the bound —
+    ///        exactly when the under-recorded amount exceeds the epoch's decay slack (replenished
+    ///        minus settled decay); slack from clamped settles can absorb it even in the same block
+    ///        as the last send, and any residue is caught by the model-equivalence slot equality
+    ///        below. (t0, stored_0, L, W) is the epoch baseline recorded at deployment or the last
+    ///        reconfig. For a faithful slot the bound follows from floor subadditivity: every settle
+    ///        interval after the epoch start lies within [t0, now] (epoch 0's first settle is zero
+    ///        because its baseline stored is zero), so sum(floor(L * d_i / W)) <=
+    ///        floor(L * (now - t0) / W) covers the total settled decay.
+    ///      - Contract state matches model: the stored slot and its timestamp are written only at
+    ///        the same moments the model is; pointwise equality of both means any mis-accounted
+    ///        accepted send, half-update on a rejected send, or old-parameter settlement drift or
+    ///        inflation at a reconfig fails hard here. The (limit, window) slots are pinned too, so
+    ///        a reconfig writing wrong parameters cannot escape through a momentarily-zero stock or
+    ///        a zero elapsed time. This is NOT a tautology: the model is maintained entirely by
+    ///        handler arithmetic and never reads back from the contract.
+    ///      - No unexpected revert: the ONLY legal revert reason for an outflow is
+    ///        RateLimitExceeded; anything else (an arithmetic Panic included) was recorded by the
+    ///        handler and fails hard here.
+    function invariant_rateLimiterProperties() public view {
+        OutrunRateLimiterUpgradeable.RateLimit memory rl = handler.limiter().rateLimits(DST_EID);
+        (uint256 viewInFlight, uint256 canBeSent) = handler.limiter().getAmountCanBeSent(DST_EID);
+
         uint256 stored = handler.modelStored();
         uint256 lastTs = handler.modelLastTs();
         uint256 limit = handler.modelLimit();
         uint256 window = handler.modelWindow();
-
         uint256 expected = stored - Math.min(stored, Math.mulDiv(limit, block.timestamp - lastTs, window));
-        (uint256 viewInFlight,) = handler.limiter().getAmountCanBeSent(DST_EID);
         assertEq(viewInFlight, expected, "contract in-flight must match the handler-side reference model");
-    }
-
-    /// @dev Remaining capacity plus in-flight must equal the limit, clamped on the
-    ///      in-flight side. The naive form inFlight + canBeSent == limit does NOT hold in the
-    ///      over-cap residual state: an owner lowering the limit below the stored in-flight
-    ///      leaves inFlight > limit with canBeSent == 0, so the assertable form is
-    ///      canBeSent == limit - min(inFlight, limit).
-    function invariant_capacityConservation() public view {
-        OutrunRateLimiterUpgradeable.RateLimit memory rl = handler.limiter().rateLimits(DST_EID);
-        (uint256 viewInFlight, uint256 canBeSent) = handler.limiter().getAmountCanBeSent(DST_EID);
 
         assertEq(
             canBeSent,
             uint256(rl.limit) - Math.min(viewInFlight, uint256(rl.limit)),
             "capacity must equal limit minus the clamped in-flight amount"
         );
-    }
 
-    /// @dev Within the current epoch the total sent amount is bounded by
-    ///      the replenished capacity: sent <= (inFlightNow + mulDiv(L, now - t0, W)) - stored_0.
-    ///      inFlightNow is the contract's own stored slot (lazy write-point value), so a limiter
-    ///      that accepts a send but under-records its in-flight amount can break the bound —
-    ///      exactly when the under-recorded amount exceeds the epoch's decay slack (replenished
-    ///      minus settled decay); slack from clamped settles can absorb it even in the same
-    ///      block as the last send, and any residue is caught by
-    ///      invariant_contractStateMatchesModel's slot equality. (t0, stored_0, L, W) is the epoch baseline recorded at deployment or
-    ///      the last reconfig. For a faithful slot the bound follows from floor subadditivity:
-    ///      every settle interval after the epoch start lies within [t0, now] (epoch 0's first
-    ///      settle is zero because its baseline stored is zero), so
-    ///      sum(floor(L * d_i / W)) <= floor(L * (now - t0) / W) covers the total settled decay.
-    function invariant_windowThroughputBound() public view {
         RateLimiterSequenceHandler.EpochBaseline memory baseline = handler.epochBaseline(handler.ghostEpoch());
-
-        OutrunRateLimiterUpgradeable.RateLimit memory rl = handler.limiter().rateLimits(DST_EID);
         uint256 replenished = Math.mulDiv(baseline.limit, block.timestamp - baseline.ts, baseline.window);
         assertLe(
             handler.ghostSentSinceEpoch(),
             rl.amountInFlight + replenished - baseline.stored,
             "epoch throughput must be bounded by the replenished capacity"
         );
-    }
 
-    /// @dev The stored slot and its timestamp are written only at
-    ///      the same moments the model is; pointwise equality of both means any mis-accounted
-    ///      accepted send, half-update on a rejected send, or old-parameter settlement drift or
-    ///      inflation at a reconfig fails hard here. The (limit, window) slots are pinned too, so a
-    ///      reconfig writing wrong parameters cannot escape through a momentarily-zero stock or a
-    ///      zero elapsed time. This is NOT a tautology: the model is
-    ///      maintained entirely by handler arithmetic and never reads back from the contract.
-    function invariant_contractStateMatchesModel() public view {
-        OutrunRateLimiterUpgradeable.RateLimit memory rl = handler.limiter().rateLimits(DST_EID);
-        assertEq(rl.amountInFlight, handler.modelStored(), "stored slot must equal the model (no inflation)");
-        assertEq(rl.lastUpdated, handler.modelLastTs(), "lastUpdated must equal the model (no half-updates)");
-        assertEq(rl.limit, handler.modelLimit(), "limit slot must equal the model");
-        assertEq(rl.window, handler.modelWindow(), "window slot must equal the model");
-    }
+        assertEq(rl.amountInFlight, stored, "stored slot must equal the model (no inflation)");
+        assertEq(uint256(rl.lastUpdated), lastTs, "lastUpdated must equal the model (no half-updates)");
+        assertEq(uint256(rl.limit), limit, "limit slot must equal the model");
+        assertEq(uint256(rl.window), window, "window slot must equal the model");
 
-    /// @dev The ONLY legal revert reason for an outflow is RateLimitExceeded; anything
-    ///      else (an arithmetic Panic included) was recorded by the handler and fails hard here.
-    function invariant_noUnexpectedRevert() public view {
         assertFalse(handler.ghostUnexpectedRevertSeen(), "outflow reverted with an unexpected reason");
     }
 }

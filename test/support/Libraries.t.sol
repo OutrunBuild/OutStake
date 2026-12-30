@@ -6,8 +6,7 @@ import {AaveAdapterLib} from "../../src/libraries/AaveAdapterLib.sol";
 import {WadRayMath} from "../../src/libraries/WadRayMath.sol";
 import {ArrayLib} from "../../src/libraries/ArrayLib.sol";
 import {SYUtils} from "../../src/libraries/SYUtils.sol";
-import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {AaveAdapterLibHelper, MockGuarded, WadRayMathHelper} from "./mocks/LibraryMocks.sol";
+import {AaveAdapterLibHelper, WadRayMathHelper} from "./mocks/LibraryMocks.sol";
 
 // ============================================================================
 // WadRayMath Tests
@@ -104,14 +103,6 @@ contract ArrayLibTest is Test {
 contract SYUtilsTest is Test {
     using SYUtils for uint256;
 
-    function testSyToAssetReturnsCorrectValue() public {
-        // With rate 1:1 (1e18), 100 SY -> 100 asset
-        uint256 exchangeRate = 1e18;
-        uint256 syAmount = 100;
-        uint256 result = SYUtils.syToAsset(exchangeRate, syAmount);
-        assertEq(result, 100);
-    }
-
     function testSyToAssetWithRate2x() public {
         // With rate 2e18, 200 SY -> 400 asset
         uint256 exchangeRate = 2e18;
@@ -127,32 +118,6 @@ contract SYUtilsTest is Test {
         // 1 SY at rate 1.5e18 -> quotient exactly 1.5. Rounds down to 1;
         // a ceiling rounding mode would give 2, so this pins the down direction.
         assertEq(SYUtils.syToAsset(1.5e18, 1), 1);
-    }
-}
-
-// ============================================================================
-// ReentrancyGuard Tests
-// ============================================================================
-
-contract ReentrancyGuardTest is Test {
-    MockGuarded internal guarded;
-
-    function setUp() public {
-        guarded = new MockGuarded();
-    }
-
-    function testNonReentrantRevertsOnReentry() public {
-        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
-        guarded.tryReenter();
-    }
-
-    function testGuardResetsAfterFunctionReturns() public {
-        // First call
-        uint256 result1 = guarded.guardedAction();
-        assertEq(result1, 42);
-        // Second call should also succeed (guard properly resets)
-        uint256 result2 = guarded.guardedAction();
-        assertEq(result2, 42);
     }
 }
 

@@ -10,16 +10,26 @@ import {OutstakeScript} from "../../../script/deploy/OutstakeScript.s.sol";
 ///      override falls through to the script's real env read.
 abstract contract RouterConfigInjectionHarness is OutstakeScript {
     address internal routerConfigOverride;
+    bool internal routerConfigOverrideExists;
     bool internal useRouterConfigOverride;
 
-    /// @dev Injects the router config without touching process env (see `_routerConfigEnv`).
+    /// @dev Injects a present router config without touching process env (see `_routerConfigEnv`).
     function setRouterConfigOverride(address router_) external {
         routerConfigOverride = router_;
+        routerConfigOverrideExists = true;
+        useRouterConfigOverride = true;
+    }
+
+    /// @dev Forces the env-missing branch without touching process env: the seam reports the key
+    ///      as absent regardless of the runner environment.
+    function setRouterConfigAbsent() external {
+        routerConfigOverride = address(0);
+        routerConfigOverrideExists = false;
         useRouterConfigOverride = true;
     }
 
     function _routerConfigEnv() internal view override returns (bool exists, address router) {
-        if (useRouterConfigOverride) return (true, routerConfigOverride);
+        if (useRouterConfigOverride) return (routerConfigOverrideExists, routerConfigOverride);
         return super._routerConfigEnv();
     }
 }

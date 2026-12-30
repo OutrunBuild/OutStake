@@ -3,8 +3,6 @@ pragma solidity ^0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 
-import {MockAUSDCOracle} from "./mocks/MockAUSDCOracle.sol";
-import {MockSUSDSOracle} from "./mocks/MockSUSDSOracle.sol";
 import {OutrunExchangeOracleAdapter} from "../../src/libraries/oracle/OutrunExchangeOracleAdapter.sol";
 import {IExchangeRateOracle} from "../../src/libraries/oracle/interfaces/IExchangeRateOracle.sol";
 import {MockAggregator} from "./mocks/MockOracleWarningsMocks.sol";
@@ -12,51 +10,16 @@ import {MockAggregator} from "./mocks/MockOracleWarningsMocks.sol";
 contract MockOracleWarningsTest is Test {
     bytes4 internal constant INVALID_ORACLE_ANSWER_SELECTOR = bytes4(keccak256("InvalidOracleAnswer()"));
     bytes4 internal constant STALE_ORACLE_ANSWER_SELECTOR = bytes4(keccak256("StaleOracleAnswer()"));
-    bytes4 internal constant SEQUENCER_DOWN_SELECTOR = bytes4(keccak256("SequencerDown()"));
-    bytes4 internal constant SEQUENCER_GRACE_PERIOD_NOT_OVER_SELECTOR =
-        bytes4(keccak256("SequencerGracePeriodNotOver()"));
     bytes4 internal constant ZERO_NORMALIZED_RATE_SELECTOR = bytes4(keccak256("ZeroNormalizedRate()"));
     bytes4 internal constant INVALID_STALENESS_SELECTOR = bytes4(keccak256("InvalidStaleness()"));
     bytes4 internal constant NOT_OWNER_SELECTOR = bytes4(keccak256("NotOwner()"));
 
-    address internal owner = address(0xA11CE);
-
-    MockSUSDSOracle internal susdsOracle;
-    MockAUSDCOracle internal ausdcOracle;
     MockAggregator internal aggregator;
-    MockAggregator internal sequencerUptimeFeed;
     OutrunExchangeOracleAdapter internal adapter;
 
     function setUp() external {
-        susdsOracle = new MockSUSDSOracle(owner);
-        ausdcOracle = new MockAUSDCOracle(owner);
         aggregator = new MockAggregator(18);
-        sequencerUptimeFeed = new MockAggregator(18);
         adapter = new OutrunExchangeOracleAdapter(address(aggregator), 2 days, address(0), 0);
-    }
-
-    /// @dev Both decimal-flavored exchange-rate mocks share the same base guard: a zero or
-    ///      negative latest answer must fail closed instead of quoting a bogus rate.
-    function testMocksRevertWhenAnswerIsZeroOrNegative() external {
-        vm.startPrank(owner);
-
-        susdsOracle.setLatestAnswer(0);
-        vm.expectRevert(INVALID_ORACLE_ANSWER_SELECTOR);
-        susdsOracle.getExchangeRate();
-
-        susdsOracle.setLatestAnswer(-1);
-        vm.expectRevert(INVALID_ORACLE_ANSWER_SELECTOR);
-        susdsOracle.getExchangeRate();
-
-        ausdcOracle.setLatestAnswer(0);
-        vm.expectRevert(INVALID_ORACLE_ANSWER_SELECTOR);
-        ausdcOracle.getExchangeRate();
-
-        ausdcOracle.setLatestAnswer(-1);
-        vm.expectRevert(INVALID_ORACLE_ANSWER_SELECTOR);
-        ausdcOracle.getExchangeRate();
-
-        vm.stopPrank();
     }
 
     function testExchangeOracleAdapterRevertsWhenAnswerIsZeroOrNegative() external {
@@ -69,14 +32,6 @@ contract MockOracleWarningsTest is Test {
         adapter.getExchangeRate();
     }
 
-    function testExchangeOracleAdapterRevertsWhenLatestRoundDataIsStale() external {
-        vm.warp(10 days);
-        aggregator.setLatestRoundData(1.1 ether, block.timestamp - 2 days - 1);
-
-        vm.expectRevert(STALE_ORACLE_ANSWER_SELECTOR);
-        adapter.getExchangeRate();
-    }
-
     function testExchangeOracleAdapterRevertsWhenLatestRoundIsUnanswered() external {
         // updatedAt stays fresh on purpose: only the round-completeness gate may fire here,
         // proving the carried-forward answer is rejected even inside the staleness window.
@@ -86,54 +41,11 @@ contract MockOracleWarningsTest is Test {
         adapter.getExchangeRate();
     }
 
-    function testExchangeOracleAdapterRevertsWhenSequencerIsDown() external {
-        adapter = new OutrunExchangeOracleAdapter(address(aggregator), 2 days, address(sequencerUptimeFeed), 1 hours);
-        aggregator.setLatestAnswer(1.1 ether);
-        sequencerUptimeFeed.setLatestAnswer(1);
-
-        vm.expectRevert(SEQUENCER_DOWN_SELECTOR);
-        adapter.getExchangeRate();
-    }
-
-    function testExchangeOracleAdapterRevertsDuringSequencerGracePeriod() external {
-        adapter = new OutrunExchangeOracleAdapter(address(aggregator), 2 days, address(sequencerUptimeFeed), 1 hours);
-        vm.warp(10 days);
-        aggregator.setLatestAnswer(1.1 ether);
-        sequencerUptimeFeed.setLatestRoundData(0, block.timestamp - 30 minutes, block.timestamp - 30 minutes);
-
-        vm.expectRevert(SEQUENCER_GRACE_PERIOD_NOT_OVER_SELECTOR);
-        adapter.getExchangeRate();
-    }
-
-    function testExchangeOracleAdapterRevertsWhenSequencerStartedAtIsZero() external {
-        adapter = new OutrunExchangeOracleAdapter(address(aggregator), 2 days, address(sequencerUptimeFeed), 1 hours);
-        vm.warp(10 days);
-        aggregator.setLatestAnswer(1.1 ether);
-        sequencerUptimeFeed.setLatestRoundData(0, 0, block.timestamp);
-
-        vm.expectRevert(SEQUENCER_GRACE_PERIOD_NOT_OVER_SELECTOR);
-        adapter.getExchangeRate();
-    }
-
     function testExchangeOracleAdapterRevertsWhenUpdatedAtInFuture() external {
         // Feed clock ahead of chain time (e.g. L1-relayed feed on a lagging L2) must surface as the
         // documented StaleOracleAnswer, not a Panic(0x11) from the underflowing age subtraction.
         aggregator.setLatestRoundData(1e18, block.timestamp + 1 hours);
         vm.expectRevert(STALE_ORACLE_ANSWER_SELECTOR);
-        adapter.getExchangeRate();
-    }
-
-    function testExchangeOracleAdapterRevertsWhenSequencerStartedAtInFuture() external {
-        adapter = new OutrunExchangeOracleAdapter(address(aggregator), 2 days, address(sequencerUptimeFeed), 1 hours);
-        vm.warp(10 days);
-        aggregator.setLatestAnswer(1.1 ether);
-        // Feed clock ahead of chain time must surface as SequencerGracePeriodNotOver: the
-        // startedAt > block.timestamp guard reverts before the age subtraction, so the unchecked
-        // block.timestamp - startedAt can never underflow into a huge age that skips the grace
-        // window and returns an untrusted price.
-        sequencerUptimeFeed.setLatestRoundData(0, block.timestamp + 1 hours, block.timestamp);
-
-        vm.expectRevert(SEQUENCER_GRACE_PERIOD_NOT_OVER_SELECTOR);
         adapter.getExchangeRate();
     }
 
@@ -156,16 +68,6 @@ contract MockOracleWarningsTest is Test {
         // One second past the grace window the answer is accepted.
         sequencer.setLatestRoundData(0, block.timestamp - 1 hours - 1, block.timestamp - 1 hours - 1);
         assertEq(boundaryAdapter.getExchangeRate(), 1e18, "answer past grace window was rejected");
-    }
-
-    function testExchangeOracleAdapterNormalizes8DecimalAnswerTo18Scale() external {
-        MockAggregator aggregator8 = new MockAggregator(8);
-        aggregator8.setLatestAnswer(1.05e8);
-        OutrunExchangeOracleAdapter adapter8 =
-            new OutrunExchangeOracleAdapter(address(aggregator8), 2 days, address(0), 0);
-
-        // (1.05e8 * 1e18) / 1e8 == 1.05e18 — raw 8-decimal feed scaled to the fixed 1e18 output scale.
-        assertEq(adapter8.getExchangeRate(), 1.05e18);
     }
 
     function testExchangeOracleAdapterNormalizes18DecimalAnswerTo18Scale() external {

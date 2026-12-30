@@ -186,8 +186,16 @@ contract SYPerActorConservationUpgradeableTest is StdInvariant, Test {
         targetContract(address(handler));
     }
 
-    /// @notice Redeemed assets per actor never exceed deposits valued at the max observed rate.
-    function invariant_perActorRedeemBoundedByDepositsAtMaxRate() external view {
+    /// @notice Single invariant entry point consolidating all per-actor and global conservation checks.
+    /// @dev Checks against the handler ghost ledgers:
+    ///      - Redeemed assets per actor never exceed deposits valued at the max observed rate.
+    ///      - The SY's vault-share balance matches the ghost ledger exactly: deposits in, redeems
+    ///        out, donations stranded as surplus; nothing enters or leaves outside those ops.
+    ///      - The quoted exchange rate equals the handler-side model rate: only bumpRate may move
+    ///        it. This pins the donation-surplus property — a vault-share gift changes the SY's
+    ///        holdings but must not change the per-share rate any participant is quoted.
+    ///      - Per-actor SY balances equal minted minus burned minus router-transferred shares.
+    function invariant_perActorConservation() external view {
         uint256 maxRate = handler.ghostMaxRate();
         assertLe(
             handler.ghostRedeemedAssets(alice),
@@ -199,24 +207,12 @@ contract SYPerActorConservationUpgradeableTest is StdInvariant, Test {
             handler.ghostDepositedAssets(bob) * maxRate / 1e18 + handler.ghostRedeemOps(bob),
             "bob redeemed beyond deposits at max rate"
         );
-    }
 
-    /// @notice The SY's vault-share balance matches the ghost ledger exactly: deposits in, redeems
-    ///      out, donations stranded as surplus. Nothing enters or leaves outside those ops.
-    function invariant_vaultShareLedgerMatchesGhosts() external view {
         uint256 expected = handler.ghostVaultSharesIn() - handler.ghostVaultSharesOut() + handler.ghostDonatedShares();
         assertEq(sUsdsVault.balanceOf(address(sy)), expected, "SY vault-share ledger diverged");
-    }
 
-    /// @notice The quoted exchange rate equals the handler-side model rate: only bumpRate may move it.
-    /// @dev Pins the donation-surplus property — a vault-share gift changes the SY's holdings but
-    ///      must not change the per-share rate any participant is quoted.
-    function invariant_exchangeRateOnlyMovesViaBump() external view {
         assertEq(sy.exchangeRate(), handler.ghostModelRate(), "exchange rate moved outside bumpRate");
-    }
 
-    /// @notice Per-actor SY balances equal minted minus burned minus router-transferred shares.
-    function invariant_shareBalancesMatchGhosts() external view {
         assertEq(
             sy.balanceOf(alice),
             handler.ghostSharesMinted(alice) - handler.ghostSharesBurnedDirect(alice)

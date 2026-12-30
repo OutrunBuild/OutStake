@@ -80,7 +80,7 @@ contract OutstakeRouterDriftFixTest is Test {
     }
 
     // NOTE: no test in this file may write OUTRUN_ROUTER via `vm.setEnv`: the key is
-    // process-global and writes race across concurrent tests. The present branch is covered
+    // process-global and writes race across concurrent tests. Both branches are covered
     // hermetically below via the `_routerConfigEnv` seam instead.
     function testApplyRouterConfigUsesInjectedRouterWhenPresent() external {
         script.setRouterConfigOverride(address(0xABCD));
@@ -92,11 +92,9 @@ contract OutstakeRouterDriftFixTest is Test {
     }
 
     function testApplyRouterConfigDefaultsWhenEnvMissing() external {
-        // OUTRUN_ROUTER is process-global and cannot be unset via cheatcode; when the runner's
-        // environment pre-sets it, the absent-var default branch is not exercisable — skip the test
-        // (reported as skipped, not silently passed) rather than fail spuriously. Clean environments
-        // still fully execute the assertions below.
-        vm.skip(vm.envExists("OUTRUN_ROUTER"), "OUTRUN_ROUTER preset in runner environment");
+        // Force the `_routerConfigEnv` seam to report OUTRUN_ROUTER absent so the default branch
+        // runs hermetically even when the runner environment pre-sets the key.
+        script.setRouterConfigAbsent();
 
         script.applyRouterConfig();
 

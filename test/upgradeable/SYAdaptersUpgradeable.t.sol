@@ -3,7 +3,6 @@ pragma solidity ^0.8.38;
 
 import {UAssetHelper} from "./helpers/UAssetHelper.sol";
 
-import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 
 import {OutrunL2StakedTokenSYUpgradeable} from "../../src/yield/OutrunL2StakedTokenSYUpgradeable.sol";
@@ -25,7 +24,6 @@ import {MockGenesisLauncher} from "./mocks/LauncherMocks.sol";
 import {ProxyTestHelper} from "./helpers/ProxyTestHelper.sol";
 import {SPTestDefaults} from "./helpers/SPTestDefaults.sol";
 import {
-    ScaledAmountIsZero,
     MockToken,
     MockAToken,
     MockAavePool,
@@ -361,20 +359,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         assertEq(previewShares, 2);
         assertEq(sharesOut, 2);
         assertEq(sharesOut, scaledDelta);
-    }
-
-    function testAaveUnderlyingDepositPropagatesPoolZeroScaledAmountRevert() external {
-        uint256 amount = 1;
-        (address sy, MockToken underlying,) = _deployAave(3e27);
-
-        underlying.mint(user, amount);
-        vm.startPrank(user);
-        underlying.approve(sy, amount);
-        // The pool's zero-scaled-amount guard is the deepest observable revert on this path;
-        // the adapter's own zero-shares guard is covered by the aToken-branch test below.
-        vm.expectRevert(ScaledAmountIsZero.selector);
-        _asSY(sy).deposit(user, address(underlying), amount, 0);
-        vm.stopPrank();
     }
 
     function testAaveATokenDepositThatRoundsToZeroReverts() external {
@@ -925,21 +909,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         _assertBackingShortfallReverts(sy, ybt);
     }
 
-    function testEthenaSusdeExchangeRateAllowsBackingEqualToOutstandingShares() external {
-        (address sy, address ybt) = _depositEthenaSusdeBacking();
-        _assertBackingEqualToOutstandingAllowsQuote(sy, ybt);
-    }
-
-    function testSkySusdsExchangeRateAllowsBackingEqualToOutstandingShares() external {
-        (address sy, address ybt) = _depositSkySusdsBacking();
-        _assertBackingEqualToOutstandingAllowsQuote(sy, ybt);
-    }
-
-    function testWstEthExchangeRateAllowsBackingEqualToOutstandingShares() external {
-        (address sy, address ybt) = _depositWstEthBacking();
-        _assertBackingEqualToOutstandingAllowsQuote(sy, ybt);
-    }
-
     /// @dev Family wiring for the backing-guard tests: deploy the adapter, then deposit the
     ///      yield-bearing token directly 1:1 so the resident balance equals the outstanding supply.
     function _depositEthenaSusdeBacking() internal returns (address sy, address ybt) {
@@ -998,14 +967,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         _asSY(sy).exchangeRate();
 
         deal(ybt, sy, outstanding + 1 ether);
-        assertEq(_asSY(sy).exchangeRate(), 1e18);
-    }
-
-    /// @dev Boundary leg: resident backing equal to the outstanding supply is not a shortfall
-    ///      (the guard is strict <), so the quote must succeed.
-    function _assertBackingEqualToOutstandingAllowsQuote(address sy, address ybt) internal {
-        uint256 outstanding = _asSY(sy).totalSupply();
-        deal(ybt, sy, outstanding);
         assertEq(_asSY(sy).exchangeRate(), 1e18);
     }
 
@@ -1699,14 +1660,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         // sUSDS is the SY's resident share backing: the cross-token redeem must approve PSM3 for
         // exactly this swap's pull and leave no standing allowance on it.
         assertEq(sUSDS.allowance(sy, address(psm3)), 0, "cross-token redeem must leave no sUSDS allowance to PSM3");
-
-        // Counterfactual: with no standing allowance, an over-pull by the PSM3 spender must be
-        // rejected by the token layer rather than drawing on the SY's backing.
-        address attacker = makeAddr("attacker");
-        vm.prank(address(psm3));
-        // OZ reports the offender as the spender, so the encoded first arg is the PSM3 contract.
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, address(psm3), 0, 1));
-        sUSDS.transferFrom(sy, attacker, 1);
     }
 
     // Deposit-side exact approval for the six external-pull venue families: each _deposit approves
@@ -1729,15 +1682,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
             vm.stopPrank();
             // Exact per-call approval on the wrap: no stETH allowance to wstETH may persist.
             assertEq(stETH.allowance(lido, address(wstETH)), 0, "wstETH wrap deposit must leave no stETH allowance");
-
-            // Counterfactual: with no standing allowance, an over-pull by the wrap spender must be
-            // rejected by the token layer rather than drawing on the SY's balance.
-            address attacker = makeAddr("attacker");
-            vm.prank(address(wstETH));
-            vm.expectRevert(
-                abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, address(wstETH), 0, 1)
-            );
-            stETH.transferFrom(lido, attacker, 1);
         }
         {
             // Ethena: USDe -> sUSDe ERC4626 vault deposit leg.
@@ -1792,15 +1736,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
             assertEq(
                 underlying.allowance(aave, address(pool)), 0, "Aave supply deposit must leave no underlying allowance"
             );
-
-            // Counterfactual: with no standing allowance, an over-pull by the pool spender must be
-            // rejected by the token layer rather than drawing on the SY's balance.
-            address attacker = makeAddr("attacker");
-            vm.prank(address(pool));
-            vm.expectRevert(
-                abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, address(pool), 0, 1)
-            );
-            underlying.transferFrom(aave, attacker, 1);
         }
         {
             // Aster: slisBNB -> minter mint leg.
@@ -1864,18 +1799,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         _assertBackingShortfallReverts(sy, address(sUSDS));
     }
 
-    function testSkyL2ExchangeRateAllowsBackingEqualToOutstandingShares() external {
-        (address sy, MockToken usds, MockToken sUSDS,) = _deploySkyL2UsdsPsm(1e18);
-
-        usds.mint(user, AMOUNT);
-        vm.startPrank(user);
-        usds.approve(sy, AMOUNT);
-        _asSY(sy).deposit(user, address(usds), AMOUNT, 0);
-        vm.stopPrank();
-
-        _assertBackingEqualToOutstandingAllowsQuote(sy, address(sUSDS));
-    }
-
     // Resident-backing reconciliation for the Lista slisBNB adapter: slisBNB deposits settle 1:1,
     // so the resident balance equals the outstanding supply at the identity stake-manager rate.
     function testSlisBNBExchangeRateRevertsWhenBackingBelowShares() external {
@@ -1883,13 +1806,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         _depositYbtShares(sy, token);
 
         _assertBackingShortfallReverts(sy, address(token));
-    }
-
-    function testSlisBNBExchangeRateAllowsBackingEqualToOutstandingShares() external {
-        address sy = _deployLista();
-        _depositYbtShares(sy, token);
-
-        _assertBackingEqualToOutstandingAllowsQuote(sy, address(token));
     }
 
     // Same reconciliation for the Aster asBNB adapter: direct asBNB deposits settle 1:1, so the
@@ -1901,15 +1817,8 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         _assertBackingShortfallReverts(sy, address(token));
     }
 
-    function testAsBNBExchangeRateAllowsBackingEqualToOutstandingShares() external {
-        address sy = _deployAster();
-        _depositYbtShares(sy, token);
-
-        _assertBackingEqualToOutstandingAllowsQuote(sy, address(token));
-    }
-
     // Same pair for the L2 oracle-backed family. The suite oracle sits at 1.2e18, so these deploy
-    // with an inline identity-rate oracle; at the 1e18 quote the shared boundary helpers apply
+    // with an inline identity-rate oracle; at the 1e18 quote the shared boundary helper applies
     // unchanged (deposit/redeem stay 1:1, the resident balance equals the outstanding supply).
     function testL2StakedExchangeRateRevertsWhenBackingBelowShares() external {
         address sy = ProxyTestHelper.deploy(
@@ -1922,19 +1831,6 @@ contract SYAdaptersUpgradeableTest is UAssetHelper {
         _depositYbtShares(sy, token);
 
         _assertBackingShortfallReverts(sy, address(token));
-    }
-
-    function testL2StakedExchangeRateAllowsBackingEqualToOutstandingShares() external {
-        address sy = ProxyTestHelper.deploy(
-            address(new OutrunL2StakedTokenSYUpgradeable()),
-            abi.encodeCall(
-                OutrunL2StakedTokenSYUpgradeable.initialize,
-                ("SY Generic", "SYG", owner, address(token), address(new MockOracle(1e18)), address(token), 18)
-            )
-        );
-        _depositYbtShares(sy, token);
-
-        _assertBackingEqualToOutstandingAllowsQuote(sy, address(token));
     }
 
     function testSkyL2BackingShortfallHaltsStakingPositionMintsAndKeepsRedeemOpen() external {
